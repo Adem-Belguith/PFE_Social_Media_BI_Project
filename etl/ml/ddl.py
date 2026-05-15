@@ -22,6 +22,9 @@ ML_DDL_STATEMENTS = [
         published_date              DATE,
         actual_engagement_rate      DOUBLE PRECISION,
         predicted_engagement_rate   DOUBLE PRECISION,
+        predicted_lower             DOUBLE PRECISION,  -- conformal 10th pct
+        predicted_upper             DOUBLE PRECISION,  -- conformal 90th pct
+        conformal_alpha             DOUBLE PRECISION,  -- e.g. 0.2 for 80% interval
         prediction_error            DOUBLE PRECISION,
         abs_error_pct               DOUBLE PRECISION,
         split                       TEXT,             -- 'train' or 'holdout'
@@ -179,6 +182,13 @@ ML_MIGRATIONS: list[str] = [
                   "ADD COLUMN IF NOT EXISTS split TEXT;",
         pk_cols="post_id, model_version",
     ),
+    # ── ml_engagement_predictions: conformal prediction intervals (step 4) ──
+    "ALTER TABLE warehouse.ml_engagement_predictions "
+    "ADD COLUMN IF NOT EXISTS predicted_lower DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_engagement_predictions "
+    "ADD COLUMN IF NOT EXISTS predicted_upper DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_engagement_predictions "
+    "ADD COLUMN IF NOT EXISTS conformal_alpha DOUBLE PRECISION",
     # ── ml_performance_labels: + split column, composite PK ──────────────────
     _MIGRATION_COMPOSITE_PK_TEMPLATE.format(
         table="ml_performance_labels",
