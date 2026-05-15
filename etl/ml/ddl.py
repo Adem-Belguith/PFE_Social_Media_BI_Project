@@ -118,6 +118,12 @@ ML_DDL_STATEMENTS = [
         top_program             TEXT,
         first_seen_date         DATE,
         last_seen_date          DATE,
+        -- Graph features over the hashtag co-occurrence network (step 7):
+        pagerank                DOUBLE PRECISION,
+        betweenness_centrality  DOUBLE PRECISION,
+        community_id            INTEGER,
+        community_size          INTEGER,
+        community_label         TEXT,
         model_version           TEXT,
         scored_at               TIMESTAMPTZ DEFAULT NOW(),
         PRIMARY KEY (hashtag_id, model_version)
@@ -256,6 +262,17 @@ ML_MIGRATIONS: list[str] = [
         pre_alter="",
         pk_cols="hashtag_id, model_version",
     ),
+    # ── ml_hashtag_performance: graph features (step 7) ──────────────────────
+    "ALTER TABLE warehouse.ml_hashtag_performance "
+    "ADD COLUMN IF NOT EXISTS pagerank DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_hashtag_performance "
+    "ADD COLUMN IF NOT EXISTS betweenness_centrality DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_hashtag_performance "
+    "ADD COLUMN IF NOT EXISTS community_id INTEGER",
+    "ALTER TABLE warehouse.ml_hashtag_performance "
+    "ADD COLUMN IF NOT EXISTS community_size INTEGER",
+    "ALTER TABLE warehouse.ml_hashtag_performance "
+    "ADD COLUMN IF NOT EXISTS community_label TEXT",
 ]
 
 

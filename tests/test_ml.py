@@ -12,11 +12,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import networkx as nx
 import numpy as np
 import pandas as pd
 import pytest
 
 from etl.ml.features import FeaturePipeline
+from etl.ml.graph_features import compute_features
 from etl.ml.metrics import classification_metrics, regression_metrics
 from etl.ml.models.anomaly import _categorise
 from etl.ml.models.performance import _brier_multiclass, _ece, _reliability_bins
@@ -231,3 +233,72 @@ class TestCalibrationHelpers:
             {"bin_mean_predicted": 0.9, "bin_empirical_freq": 0.8, "bin_n": 50},
         ]
         assert _ece(rows) == pytest.approx(0.1)
+
+
+class TestGraphFeatures:
+    """Phase 3a step 7: hashtag co-occurrence graph features."""
+
+    def _two_cliques_graph(self) -> nx.Graph:
+        """A graph with two tight communities of 3 hashtags each, bridged by
+        a single thin edge. Louvain should detect the two communities."""
+        g = nx.Graph()
+        # Community A: #a1 - #a2 - #a3 (triangle, heavy weights)
+        g.add_edge("a1", "a2", weight=10)
+        g.add_edge("a2", "a3", weight=10)
+        g.add_edge("a1", "a3", weight=10)
+        # Community B: #b1 - #b2 - #b3 (triangle, heavy weights)
+        g.add_edge("b1", "b2", weight=10)
+        g.add_edge("b2", "b3", weight=10)
+        g.add_edge("b1", "b3", weight=10)
+        # Bridge: thin edge between the two communities
+        g.add_edge("a1", "b1", weight=1)
+        return g
+
+    def test_features_complete_for_all_nodes(self):
+        g = self._two_cliques_graph()
+        df = compute_features(g)
+        assert set(df["hashtag"]) == set(g.nodes())
+        for col in ["pagerank", "betweenness_centrality",
+                    "community_id", "community_size", "community_label"]:
+            assert col in df.columns
+
+    def test_pagerank_sums_to_one(self):
+        g = self._two_cliques_graph()
+        df = compute_features(g)
+        assert df["pagerank"].sum() == pytest.approx(1.0, abs=1e-6)
+
+    def test_louvain_finds_two_communities(self):
+        g = self._two_cliques_graph()
+        df = compute_features(g)
+        # A1/A2/A3 should land in one community, B1/B2/B3 in the other.
+        a_cids = df[df["hashtag"].str.startswith("a")]["community_id"].unique()
+        b_cids = df[df["hashtag"].str.startswith("b")]["community_id"].unique()
+        assert len(a_cids) == 1
+        assert len(b_cids) == 1
+        assert a_cids[0] != b_cids[0]
+
+    def test_bridge_node_has_higher_betweenness(self):
+        """a1 and b1 are bridge nodes — they should have higher betweenness
+        than a2, a3, b2, b3 which are 'interior' to their communities."""
+        g = self._two_cliques_graph()
+        df = compute_features(g).set_index("hashtag")
+        bridge_btw = df.loc[["a1", "b1"], "betweenness_centrality"].mean()
+        interior_btw = df.loc[["a2", "a3", "b2", "b3"], "betweenness_centrality"].mean()
+        assert bridge_btw > interior_btw
+
+    def test_isolated_node_handled(self):
+        """Edgeless graph: every node is its own community, uniform PageRank."""
+        g = nx.Graph()
+        g.add_node("solo1")
+        g.add_node("solo2")
+        df = compute_features(g)
+        assert len(df) == 2
+        assert df["pagerank"].nunique() == 1  # uniform 1/N
+        assert df["community_id"].nunique() == 2  # each its own community
+
+    def test_empty_graph_returns_empty_dataframe(self):
+        df = compute_features(nx.Graph())
+        assert df.empty
+        # Schema still present
+        for col in ["hashtag", "pagerank", "community_id"]:
+            assert col in df.columns
