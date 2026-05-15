@@ -1,0 +1,25 @@
+# Newsroom — Pipeline dependencies
+# Versions pinned to what currently works in development.
+# Bump deliberately, never with bare `>=`.
+
+# ── Database ──────────────────────────────────────────────────────────────────
+psycopg2-binary==2.9.11
+
+# ── Data / ML ─────────────────────────────────────────────────────────────────
+numpy==2.4.4
+pandas==3.0.2
+scikit-learn==1.8.0
+
+# ── Testing ───────────────────────────────────────────────────────────────────
+pytest==9.0.3
+
+# ── Optional: Airflow integration ─────────────────────────────────────────────
+# Pinned to match the Dockerfile base image (apache/airflow:2.9.2).
+# Uncomment only if you run Airflow locally outside of Docker.
+# apache-airflow==2.9.2
+# apache-airflow-providers-postgres==5.10.2
+
+# ── Removed ───────────────────────────────────────────────────────────────────
+# sqlalchemy — was listed as `>=1.4.0,<2.0.0` but no project code imports it;
+# psycopg2 is used directly in etl/db.py. Drop kept to avoid version conflicts
+# with the upstream resolver. Re-add explicitly if a future module needs it.
