@@ -18,6 +18,7 @@ import pytest
 
 from etl.ml.features import FeaturePipeline
 from etl.ml.metrics import classification_metrics, regression_metrics
+from etl.ml.models.anomaly import _categorise
 from etl.ml.splits import time_based_split, time_series_cv_folds
 
 
@@ -149,3 +150,32 @@ class TestMetrics:
         y_pred = np.array([0.1, 1.1, 2.1])
         m = regression_metrics(y_true, y_pred)
         assert np.isfinite(m["mape"])
+
+
+class TestAnomalyCategoriser:
+    """Phase 3a step 5: residual z-score → business category."""
+
+    def test_normal_within_threshold(self):
+        z = np.array([0.0, 1.0, -1.0, 2.0, -2.4])
+        cat = _categorise(z)
+        assert (cat == "NORMAL").all()
+
+    def test_viral_above_positive_threshold(self):
+        z = np.array([2.6, 3.0, 4.99])
+        cat = _categorise(z)
+        assert (cat == "VIRAL").all()
+
+    def test_underperformed_below_negative_threshold(self):
+        z = np.array([-2.6, -3.0, -4.99])
+        cat = _categorise(z)
+        assert (cat == "UNDERPERFORMED").all()
+
+    def test_data_quality_extreme(self):
+        z = np.array([5.0, -5.0, 100.0, -50.0])
+        cat = _categorise(z)
+        assert (cat == "DATA_QUALITY").all()
+
+    def test_mixed_array(self):
+        z = np.array([0.0, 3.0, -3.0, 10.0])
+        cat = _categorise(z)
+        assert list(cat) == ["NORMAL", "VIRAL", "UNDERPERFORMED", "DATA_QUALITY"]

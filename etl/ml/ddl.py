@@ -72,6 +72,12 @@ ML_DDL_STATEMENTS = [
         is_anomaly              BOOLEAN,
         anomaly_score           DOUBLE PRECISION,
         anomaly_reason          TEXT,
+        -- Residual-based fields (Phase 3a step 5):
+        actual_engagement       DOUBLE PRECISION,  -- observed engagement_rate
+        expected_engagement     DOUBLE PRECISION,  -- predicted by the engagement model
+        residual                DOUBLE PRECISION,  -- actual - expected
+        residual_zscore         DOUBLE PRECISION,  -- (actual - expected) / sigma_train
+        anomaly_category        TEXT,              -- NORMAL/VIRAL/UNDERPERFORMED/DATA_QUALITY
         model_version           TEXT,
         scored_at               TIMESTAMPTZ DEFAULT NOW(),
         PRIMARY KEY (post_id, model_version)
@@ -202,6 +208,17 @@ ML_MIGRATIONS: list[str] = [
         pre_alter="",
         pk_cols="post_id, model_version",
     ),
+    # ── ml_anomaly_flags: residual-based fields (step 5) ─────────────────────
+    "ALTER TABLE warehouse.ml_anomaly_flags "
+    "ADD COLUMN IF NOT EXISTS actual_engagement DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_anomaly_flags "
+    "ADD COLUMN IF NOT EXISTS expected_engagement DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_anomaly_flags "
+    "ADD COLUMN IF NOT EXISTS residual DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_anomaly_flags "
+    "ADD COLUMN IF NOT EXISTS residual_zscore DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_anomaly_flags "
+    "ADD COLUMN IF NOT EXISTS anomaly_category TEXT",
     # ── ml_hashtag_performance: composite PK on (hashtag_id, model_version) ──
     _MIGRATION_COMPOSITE_PK_TEMPLATE.format(
         table="ml_hashtag_performance",
