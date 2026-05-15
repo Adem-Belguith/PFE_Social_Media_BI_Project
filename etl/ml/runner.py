@@ -64,11 +64,11 @@ def run(dry_run: bool = False) -> None:
         # ── Feature pipeline fit ONCE on training data ────────────────────────
         feat_pipe = FeaturePipeline().fit(train_df)
 
-        # ── Model 1: Engagement Rate ──────────────────────────────────────────
-        eng_model, eng_scaler, eng_train_m = engagement.train(train_df, feat_pipe)
-        eng_holdout_m = engagement.evaluate(test_df, feat_pipe, eng_model, eng_scaler)
+        # ── Model 1: Engagement Rate (LightGBM + Split-Conformal) ─────────────
+        eng_model, eng_train_m = engagement.train(train_df, feat_pipe)
+        eng_holdout_m = engagement.evaluate(test_df, feat_pipe, eng_model)
         eng_preds = engagement.score_full(
-            df, feat_pipe, eng_model, eng_scaler, train_ids, model_version
+            df, feat_pipe, eng_model, train_ids, model_version
         )
 
         # ── Model 2: Impression Forecaster ────────────────────────────────────
@@ -140,8 +140,13 @@ def run(dry_run: bool = False) -> None:
             conn, run_id_eng, "engagement", model_version,
             train_n=len(train_df), holdout_n=len(test_df),
             holdout_metrics=eng_holdout_m, train_metrics=eng_train_m,
-            params={"model": "Ridge", "alpha": 1.0},
-            notes="Baseline before conformal/LightGBM upgrade",
+            params={
+                "model": "LGBMRegressor+SplitConformal",
+                "n_estimators": 400, "learning_rate": 0.05,
+                "objective": "regression_l1",
+                "conformal_alpha": 0.2,
+            },
+            notes="Phase 3a step 4 — LightGBM + Split-Conformal Prediction.",
         )
         record_model_run(
             conn, _make_run_id(), "impressions", model_version,

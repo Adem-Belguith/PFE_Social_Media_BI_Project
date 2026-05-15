@@ -1,14 +1,33 @@
 """
-Engagement Rate Predictor.
+Engagement Rate Predictor — LightGBM + Split-Conformal Prediction.
 
-Predicts `engagement_rate = engagement_total / reach` from post metadata
-+ volume metrics.
+Phase 3a step 4 upgrade over the Ridge baseline:
 
-Foundation: Ridge regression on scaled features. The hyperparameters here
-match the original ml_predictions.py implementation so this commit is a
-pure refactor — accuracy regression vs the previous version is the
-acceptance test. Subsequent commits will replace Ridge with LightGBM
-quantile regression + conformal prediction wrappers (see Phase 3a step 4).
+  Base model:    LightGBM regressor with L1 loss (robust to outliers and
+                 multi-modal residual distributions vs Ridge's L2).
+
+  Uncertainty:   Split-Conformal Prediction via MAPIE. Unlike quantile
+                 regression — which *estimates* an 80% interval under a
+                 parametric assumption — conformal prediction gives a
+                 **distribution-free** marginal coverage guarantee: across
+                 exchangeable test points, the true value falls inside the
+                 predicted interval at least 80% of the time, regardless
+                 of the base model or the residual distribution. This is
+                 the right uncertainty tool when models are imperfectly
+                 specified and the calibration set is small.
+
+Calibration split protocol
+--------------------------
+The runner gives us a chronological train_df (history) and test_df (last
+30 days = honest holdout). For conformalization we further split train_df
+chronologically: 75% goes to fitting the base LightGBM, the last 25% acts
+as the calibration set. This preserves the IID-with-future-test assumption
+that conformal coverage guarantees rely on under temporal data.
+
+Output columns added to warehouse.ml_engagement_predictions:
+  predicted_lower      DOUBLE PRECISION  (10th percentile bound)
+  predicted_upper      DOUBLE PRECISION  (90th percentile bound)
+  conformal_alpha      DOUBLE PRECISION  (miscoverage target, e.g. 0.2 for 80%)
 """
 
 from __future__ import annotations
@@ -17,55 +36,123 @@ import logging
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import Ridge
-from sklearn.preprocessing import StandardScaler
+from lightgbm import LGBMRegressor
+from mapie.regression import SplitConformalRegressor
 
 from etl.ml.features import FeaturePipeline
-from etl.ml.metrics import (
-    classification_metrics,  # noqa: F401 — convenience re-export site
-    regression_metrics,
-)
+from etl.ml.metrics import regression_metrics
 
 log = logging.getLogger(__name__)
+
+
+# Miscoverage target — 0.2 gives 80% prediction intervals.
+CONFORMAL_ALPHA = 0.2
+CALIB_FRACTION = 0.25  # last 25% of train_df goes to calibration
+
+
+def _split_train_calib(train_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Chronological train / calibration split inside train_df."""
+    sorted_df = train_df.sort_values("published_date").reset_index(drop=True)
+    cutoff = int(len(sorted_df) * (1 - CALIB_FRACTION))
+    return sorted_df.iloc[:cutoff].copy(), sorted_df.iloc[cutoff:].copy()
 
 
 def train(
     train_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
-    alpha: float = 1.0,
-) -> tuple[Ridge, StandardScaler, dict]:
-    """Fit Ridge regression on training set only."""
-    log.info(f"[engagement] training Ridge(alpha={alpha}) on {len(train_df):,} rows")
-    X = feat_pipe.transform(train_df)[feat_pipe.all_features].values
-    y = train_df["engagement_rate"].clip(0, 1).values
+    n_estimators: int = 400,
+    learning_rate: float = 0.05,
+    num_leaves: int = 31,
+    min_child_samples: int = 20,
+) -> tuple[SplitConformalRegressor, dict]:
+    """Fit LightGBM on actual_train; conformalize on the held-back calib slice.
 
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
-    model = Ridge(alpha=alpha)
-    model.fit(X_scaled, y)
+    Returns
+    -------
+    sc_model    : a SplitConformalRegressor — call .predict() for point and
+                  .predict_interval() for (lower, upper) bounds.
+    metrics     : dict including train MAE on actual_train (sanity number;
+                  honest holdout MAE comes from `evaluate()`).
+    """
+    actual_train, calib = _split_train_calib(train_df)
+    log.info(
+        f"[engagement] LightGBM on {len(actual_train):,} rows, "
+        f"calibration on {len(calib):,} rows, alpha={CONFORMAL_ALPHA}"
+    )
 
-    train_metrics = regression_metrics(y, model.predict(X_scaled), prefix="train_")
-    log.info(f"[engagement] train MAE={train_metrics['train_mae']:.4f}")
-    return model, scaler, train_metrics
+    X_at = feat_pipe.transform(actual_train)[feat_pipe.all_features].values
+    y_at = actual_train["engagement_rate"].clip(0, 1).values
+
+    X_cal = feat_pipe.transform(calib)[feat_pipe.all_features].values
+    y_cal = calib["engagement_rate"].clip(0, 1).values
+
+    base = LGBMRegressor(
+        n_estimators=n_estimators,
+        learning_rate=learning_rate,
+        num_leaves=num_leaves,
+        min_child_samples=min_child_samples,
+        objective="regression_l1",
+        random_state=42,
+        verbosity=-1,
+    )
+    sc_model = SplitConformalRegressor(
+        estimator=base,
+        confidence_level=1 - CONFORMAL_ALPHA,
+        conformity_score="absolute",
+        prefit=False,
+    )
+    sc_model.fit(X_at, y_at)
+    sc_model.conformalize(X_cal, y_cal)
+
+    train_pred = sc_model.predict(X_at)
+    train_metrics = regression_metrics(y_at, train_pred, prefix="train_")
+    train_metrics["train_n_actual"] = len(actual_train)
+    train_metrics["calib_n"] = len(calib)
+    train_metrics["conformal_alpha"] = CONFORMAL_ALPHA
+    log.info(
+        f"[engagement] train MAE={train_metrics['train_mae']:.4f} "
+        f"(actual_train={len(actual_train)}, calib={len(calib)})"
+    )
+    return sc_model, train_metrics
 
 
 def evaluate(
     test_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
-    model: Ridge,
-    scaler: StandardScaler,
+    sc_model: SplitConformalRegressor,
 ) -> dict:
-    """Compute honest holdout metrics — the numbers that go into the thesis."""
+    """Honest holdout — point MAE + empirical interval coverage.
+
+    Coverage metric is the headline conformal number: 'we built 80%
+    intervals and they actually covered X% of holdout points'. Marginal
+    coverage should be within ~3pp of the nominal level on a reasonable
+    sample size; large gaps indicate distribution shift between calib
+    and holdout windows.
+    """
     X = feat_pipe.transform(test_df)[feat_pipe.all_features].values
     y_true = test_df["engagement_rate"].clip(0, 1).values
-    X_scaled = scaler.transform(X)
-    y_pred = model.predict(X_scaled).clip(0, 1)
+
+    # MAPIE 1.x predict_interval -> (y_pred, y_pis) with y_pis shape (n, 2, n_alphas)
+    y_pred, y_pis = sc_model.predict_interval(X)
+    y_pred = np.asarray(y_pred).reshape(-1).clip(0, 1)
+    y_lower = np.asarray(y_pis[:, 0, 0]).clip(0, 1)
+    y_upper = np.asarray(y_pis[:, 1, 0]).clip(0, 1)
 
     metrics = regression_metrics(y_true, y_pred, prefix="holdout_")
+
+    covered = (y_true >= y_lower) & (y_true <= y_upper)
+    coverage = float(covered.mean())
+    nominal = 1 - CONFORMAL_ALPHA
+    metrics["holdout_coverage"] = coverage
+    metrics["holdout_coverage_nominal"] = nominal
+    metrics["holdout_coverage_gap_pp"] = (coverage - nominal) * 100
+    metrics["holdout_interval_width_mean"] = float((y_upper - y_lower).mean())
+
     log.info(
         f"[engagement] HOLDOUT MAE={metrics['holdout_mae']:.4f} "
-        f"RMSE={metrics['holdout_rmse']:.4f} MAPE={metrics['holdout_mape']:.4f} "
-        f"(n={metrics['holdout_n']})"
+        f"coverage={coverage:.3f} (nominal {nominal:.2f}, "
+        f"gap {metrics['holdout_coverage_gap_pp']:+.1f}pp) "
+        f"width={metrics['holdout_interval_width_mean']:.4f} (n={metrics['holdout_n']})"
     )
     return metrics
 
@@ -73,25 +160,26 @@ def evaluate(
 def score_full(
     full_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
-    model: Ridge,
-    scaler: StandardScaler,
+    sc_model: SplitConformalRegressor,
     train_post_ids: set,
     model_version: str,
 ) -> pd.DataFrame:
-    """Score every post in the warehouse; tag train vs holdout split.
-
-    Power BI wants predictions for every post so it can colour-code
-    actual-vs-predicted on the dashboard. The `split` column lets DAX
-    filter to holdout-only when computing honest error metrics.
-    """
+    """Score every post; return DataFrame matching ml_engagement_predictions schema
+    (including the new predicted_lower / predicted_upper / conformal_alpha cols)."""
     X = feat_pipe.transform(full_df)[feat_pipe.all_features].values
-    X_scaled = scaler.transform(X)
-    predicted = model.predict(X_scaled).clip(0, 1)
+    # MAPIE 1.x predict_interval -> (y_pred, y_pis) with y_pis shape (n, 2, n_alphas)
+    y_pred, y_pis = sc_model.predict_interval(X)
+    y_pred = np.asarray(y_pred).reshape(-1).clip(0, 1)
+    y_lower = np.asarray(y_pis[:, 0, 0]).clip(0, 1)
+    y_upper = np.asarray(y_pis[:, 1, 0]).clip(0, 1)
 
     out = full_df[["post_id", "platform", "program", "published_date",
                    "engagement_rate"]].copy()
     out = out.rename(columns={"engagement_rate": "actual_engagement_rate"})
-    out["predicted_engagement_rate"] = predicted
+    out["predicted_engagement_rate"] = y_pred
+    out["predicted_lower"] = y_lower
+    out["predicted_upper"] = y_upper
+    out["conformal_alpha"] = CONFORMAL_ALPHA
     out["prediction_error"] = out["actual_engagement_rate"] - out["predicted_engagement_rate"]
     out["abs_error_pct"] = (
         np.abs(out["prediction_error"]) /
