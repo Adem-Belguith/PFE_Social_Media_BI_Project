@@ -69,11 +69,11 @@ def run(dry_run: bool = False) -> None:
         # ── Feature pipeline fit ONCE on training data ────────────────────────
         feat_pipe = FeaturePipeline().fit(train_df)
 
-        # ── Model 1: Engagement Rate (LightGBM + Split-Conformal) ─────────────
-        eng_model, eng_train_m = engagement.train(train_df, feat_pipe)
+        # ── Model 1: Engagement Rate (LightGBM + Split-Conformal + SHAP) ──────
+        eng_model, eng_base_lgbm, eng_train_m = engagement.train(train_df, feat_pipe)
         eng_holdout_m = engagement.evaluate(test_df, feat_pipe, eng_model)
         eng_preds = engagement.score_full(
-            df, feat_pipe, eng_model, train_ids, model_version
+            df, feat_pipe, eng_model, eng_base_lgbm, train_ids, model_version
         )
 
         # ── Model 2: Impression Forecaster ────────────────────────────────────
