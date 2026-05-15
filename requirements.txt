@@ -21,6 +21,12 @@ mapie==1.4.0
 # `shap_top_features` JSONB column per prediction so Power BI can answer
 # "WHY did the model predict this value for this post?" for every row.
 shap==0.51.0
+# Graph analysis on the hashtag co-occurrence network: PageRank,
+# betweenness centrality, Louvain community detection. Built-in Louvain
+# requires networkx >= 3.0. Used by etl/ml/graph_features.py and surfaced
+# in warehouse.ml_hashtag_performance as pagerank / betweenness_centrality
+# / community_id / community_size / community_label.
+networkx==3.6.1
 
 # ── Validation ────────────────────────────────────────────────────────────────
 # Source-boundary validation: fail loud on malformed API payloads at extract

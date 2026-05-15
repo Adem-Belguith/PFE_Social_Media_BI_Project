@@ -16,6 +16,8 @@ import logging
 
 import pandas as pd
 
+from etl.ml.graph_features import compute_for_db
+
 log = logging.getLogger(__name__)
 
 
@@ -132,6 +134,18 @@ def score(conn, model_version: str) -> pd.DataFrame:
     df["trend_direction"] = df.apply(_trend, axis=1)
     df["model_version"] = model_version
 
+    # ── Graph features (step 7): merge PageRank / betweenness / community ──
+    # Built from the hashtag co-occurrence network. See etl/ml/graph_features.py.
+    graph_df = compute_for_db(conn)
+    if not graph_df.empty:
+        df = df.merge(graph_df, on="hashtag", how="left")
+    else:
+        df["pagerank"] = float("nan")
+        df["betweenness_centrality"] = float("nan")
+        df["community_id"] = pd.NA
+        df["community_size"] = pd.NA
+        df["community_label"] = ""
+
     # Power BI consumes these columns in this exact order.
     return df[[
         "hashtag_id", "hashtag",
@@ -141,5 +155,7 @@ def score(conn, model_version: str) -> pd.DataFrame:
         "posts_last_30d", "impressions_last_30d",
         "top_platform", "top_program",
         "first_seen_date", "last_seen_date",
+        "pagerank", "betweenness_centrality",
+        "community_id", "community_size", "community_label",
         "model_version",
     ]]
