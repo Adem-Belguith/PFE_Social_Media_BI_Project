@@ -80,6 +80,51 @@ def truncate_and_insert(conn, table: str, df: pd.DataFrame) -> int:
     return len(rows)
 
 
+def upsert_calibration_rows(
+    conn,
+    model_name: str,
+    model_version: str,
+    reliability_rows: list[dict],
+) -> int:
+    """Write per-(class, method, bin) reliability data to ml_calibration.
+
+    Each row is a point on a reliability diagram. Power BI plots
+    bin_mean_predicted on X, bin_empirical_freq on Y, with a y=x reference
+    line — perfect calibration sits on the diagonal.
+    """
+    if not reliability_rows:
+        return 0
+    cur = conn.cursor()
+    try:
+        rows = [
+            (
+                model_name, model_version,
+                r["class_label"], r["method"], r["bin_index"],
+                r["bin_mean_predicted"], r["bin_empirical_freq"], r["bin_n"],
+            )
+            for r in reliability_rows
+        ]
+        psycopg2.extras.execute_values(
+            cur,
+            "INSERT INTO warehouse.ml_calibration ("
+            "  model_name, model_version, class_label, method, bin_index,"
+            "  bin_mean_predicted, bin_empirical_freq, bin_n"
+            ") VALUES %s "
+            "ON CONFLICT (model_name, model_version, class_label, method, bin_index) "
+            "DO UPDATE SET "
+            "  bin_mean_predicted = EXCLUDED.bin_mean_predicted, "
+            "  bin_empirical_freq = EXCLUDED.bin_empirical_freq, "
+            "  bin_n              = EXCLUDED.bin_n, "
+            "  scored_at          = NOW()",
+            rows,
+            page_size=500,
+        )
+    finally:
+        cur.close()
+    log.info(f"  [writers] ml_calibration: {len(rows)} bins upserted ({model_name})")
+    return len(rows)
+
+
 def record_model_run(
     conn,
     run_id: str,
