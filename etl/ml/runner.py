@@ -85,11 +85,19 @@ def run(dry_run: bool = False) -> None:
             df, feat_pipe, perf_model, perf_thresholds, train_ids, model_version
         )
 
-        # ── Model 4: Anomaly Detector ─────────────────────────────────────────
-        ano_model, ano_scaler, ano_train_m = anomaly.train(train_df)
-        anomalies = anomaly.score_full(df, ano_model, ano_scaler, model_version)
+        # ── Model 4: Anomaly Detector (residual-based, contextual) ────────────
+        # Reuses the LightGBM engagement model: predict expected engagement,
+        # then flag posts where actual deviates significantly from expected.
+        # Categories: NORMAL / VIRAL / UNDERPERFORMED / DATA_QUALITY.
+        sigma_train, ano_train_m = anomaly.fit(train_df, feat_pipe, eng_model)
+        anomalies = anomaly.score_full(
+            df, feat_pipe, eng_model, sigma_train, model_version
+        )
         n_anom = int(anomalies["is_anomaly"].sum())
-        log.info(f"[anomaly] flagged {n_anom:,} / {len(anomalies):,} posts")
+        cat_counts = anomalies["anomaly_category"].value_counts().to_dict()
+        log.info(
+            f"[anomaly] flagged {n_anom:,} / {len(anomalies):,} posts: {cat_counts}"
+        )
 
         # ── Model 5: Trend Forecast ───────────────────────────────────────────
         trend_forecast = trend.forecast(df, days_ahead=30, model_version=model_version)
@@ -165,10 +173,17 @@ def run(dry_run: bool = False) -> None:
         record_model_run(
             conn, _make_run_id(), "anomaly", model_version,
             train_n=len(train_df), holdout_n=0,
-            holdout_metrics={"n_anomalies_total": n_anom},
+            holdout_metrics={
+                "n_anomalies_total": n_anom,
+                "category_counts": cat_counts,
+            },
             train_metrics=ano_train_m,
-            params={"model": "IsolationForest", "contamination": 0.05},
-            notes="Baseline before residual-based upgrade",
+            params={
+                "model": "ResidualBased",
+                "base_model": "engagement_lightgbm_conformal",
+                "z_anomaly": 2.5, "z_data_quality": 5.0,
+            },
+            notes="Phase 3a step 5 — residual-based with VIRAL/UNDERPERFORMED/DATA_QUALITY.",
         )
         conn.commit()
 
