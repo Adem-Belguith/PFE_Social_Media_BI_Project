@@ -139,6 +139,12 @@ def flatten_to_staging_row(record: dict) -> dict:
         # API-provided rates kept for data lineage / cross-checking only
         "engagement_rate_api": m["engagement_rate"],
         "ctr_api":             m["ctr"],
+        # Recomputed engagement rates — written by pass_er_recalculation
+        # in the data-quality engine. Persisted here so ML feature engineering
+        # in Phase 3 can read them directly without re-deriving from raw counts.
+        "er_by_reach":         m.get("er_by_reach"),
+        "er_by_impressions":   m.get("er_by_impressions"),
+        "ctr_computed":        m.get("ctr_computed"),
         # outlier audit
         "impressions_original": m.get("impressions_original"),
         "watch_time_original":  m.get("watch_time_seconds_original"),
@@ -200,6 +206,10 @@ CREATE TABLE IF NOT EXISTS staging.raw_posts (
     -- API-provided rates (kept for lineage)
     engagement_rate_api       DOUBLE PRECISION,
     ctr_api                   DOUBLE PRECISION,
+    -- Recomputed rates from pass_er_recalculation (used by ML features in Phase 3)
+    er_by_reach               DOUBLE PRECISION,
+    er_by_impressions         DOUBLE PRECISION,
+    ctr_computed              DOUBLE PRECISION,
     -- outlier audit
     impressions_original      BIGINT,
     watch_time_original       BIGINT,
@@ -228,6 +238,7 @@ CREATE TABLE IF NOT EXISTS staging.quality_audit_log (
     old_value TEXT,
     new_value TEXT,
     action    TEXT,
+    severity  TEXT,        -- INFO | WARN | ERROR — drives the quality gate
     logged_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -282,6 +293,46 @@ CREATE TABLE IF NOT EXISTS staging.pipeline_runs (
     error_message TEXT
 )
 """
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Idempotent staging migrations — safe to re-run on existing deployments
+# ─────────────────────────────────────────────────────────────────────────────
+STAGING_MIGRATIONS = [
+    # Severity column added 2026-05 to support the INFO/WARN/ERROR audit model.
+    # Existing rows get NULL — code reads severity defensively.
+    "ALTER TABLE staging.quality_audit_log ADD COLUMN IF NOT EXISTS severity TEXT",
+    # Persist the recomputed engagement rates so ML feature engineering can
+    # use them without re-deriving from raw counts.
+    "ALTER TABLE staging.raw_posts ADD COLUMN IF NOT EXISTS er_by_reach DOUBLE PRECISION",
+    "ALTER TABLE staging.raw_posts ADD COLUMN IF NOT EXISTS er_by_impressions DOUBLE PRECISION",
+    "ALTER TABLE staging.raw_posts ADD COLUMN IF NOT EXISTS ctr_computed DOUBLE PRECISION",
+
+    # ── One-time backfills (idempotent — WHERE … IS NULL gates them) ────────
+    # Rows existing before the columns were added need their recomputed rates
+    # filled in from raw counts. Same definitions as pass_er_recalculation.
+    # NULLIF avoids divide-by-zero when reach/impressions is 0.
+    """
+    UPDATE staging.raw_posts SET
+        er_by_reach       = engagement_total::DOUBLE PRECISION / NULLIF(reach, 0),
+        er_by_impressions = engagement_total::DOUBLE PRECISION / NULLIF(impressions, 0),
+        ctr_computed      = clicks::DOUBLE PRECISION           / NULLIF(impressions, 0)
+    WHERE er_by_reach IS NULL OR er_by_impressions IS NULL OR ctr_computed IS NULL
+    """,
+    # Historical audit-log rows (from before the severity column existed) get
+    # severity inferred from `action` — same mapping as DEFAULT_SEVERITY in
+    # data_quality.py. WHERE IS NULL makes this idempotent.
+    """
+    UPDATE staging.quality_audit_log SET severity = CASE action
+        WHEN 'DROPPED'    THEN 'ERROR'
+        WHEN 'CAPPED'     THEN 'WARN'
+        WHEN 'FLAGGED'    THEN 'WARN'
+        WHEN 'FIXED'      THEN 'INFO'
+        WHEN 'RECOMPUTED' THEN 'INFO'
+        ELSE 'INFO'
+    END
+    WHERE severity IS NULL
+    """,
+]
 
 STAGING_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_raw_posts_platform    ON staging.raw_posts(platform)",
@@ -374,6 +425,7 @@ def _upsert_posts_incremental(conn, rows: list[dict], run_id: str) -> ChangeStat
             "clicks", "video_views", "watch_time_seconds",
             "avg_view_duration_seconds", "engagement_total",
             "engagement_rate_api", "ctr_api",
+            "er_by_reach", "er_by_impressions", "ctr_computed",
             "impressions_original", "watch_time_original", "engagement_original",
             "quality_flags", "loaded_at",
             "row_hash", "is_deleted", "last_seen_at",
@@ -422,53 +474,67 @@ def _upsert_hashtags(conn, rows: list[dict]) -> None:
 
 
 def _upsert_hashtag_perf(conn, rows: list[dict]) -> None:
+    if not rows:
+        return
+    values = [
+        (r["hashtag"], int(r["posts"]), int(r["total_impressions"]),
+         int(r["total_reach"]), int(r["total_engagement"]),
+         float(r["avg_engagement_rate"]), int(r["total_video_views"]),
+         int(r["total_clicks"]))
+        for r in rows
+    ]
     cur = conn.cursor()
-    for r in rows:
-        cur.execute(
-            """
-            INSERT INTO staging.raw_hashtag_performance
-                (hashtag, posts, total_impressions, total_reach, total_engagement,
-                 avg_engagement_rate, total_video_views, total_clicks)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (hashtag) DO UPDATE SET
-                posts=EXCLUDED.posts, total_impressions=EXCLUDED.total_impressions,
-                total_reach=EXCLUDED.total_reach, total_engagement=EXCLUDED.total_engagement,
-                avg_engagement_rate=EXCLUDED.avg_engagement_rate,
-                total_video_views=EXCLUDED.total_video_views,
-                total_clicks=EXCLUDED.total_clicks
-            """,
-            [r["hashtag"], int(r["posts"]), int(r["total_impressions"]),
-             int(r["total_reach"]), int(r["total_engagement"]),
-             float(r["avg_engagement_rate"]), int(r["total_video_views"]),
-             int(r["total_clicks"])],
-        )
+    psycopg2.extras.execute_values(
+        cur,
+        """
+        INSERT INTO staging.raw_hashtag_performance
+            (hashtag, posts, total_impressions, total_reach, total_engagement,
+             avg_engagement_rate, total_video_views, total_clicks)
+        VALUES %s
+        ON CONFLICT (hashtag) DO UPDATE SET
+            posts=EXCLUDED.posts, total_impressions=EXCLUDED.total_impressions,
+            total_reach=EXCLUDED.total_reach, total_engagement=EXCLUDED.total_engagement,
+            avg_engagement_rate=EXCLUDED.avg_engagement_rate,
+            total_video_views=EXCLUDED.total_video_views,
+            total_clicks=EXCLUDED.total_clicks
+        """,
+        values,
+        page_size=500,
+    )
     cur.close()
 
 
 def _upsert_program_perf(conn, rows: list[dict]) -> None:
+    if not rows:
+        return
+    values = [
+        (r["program"], r["category"], int(r["posts"]),
+         int(r["total_impressions"]), int(r["total_reach"]),
+         int(r["total_engagement"]), float(r["avg_engagement_rate"]),
+         int(r["total_video_views"]), int(r["total_watch_time"]),
+         int(r["total_clicks"]))
+        for r in rows
+    ]
     cur = conn.cursor()
-    for r in rows:
-        cur.execute(
-            """
-            INSERT INTO staging.raw_program_performance
-                (program, category, posts, total_impressions, total_reach,
-                 total_engagement, avg_engagement_rate, total_video_views,
-                 total_watch_time, total_clicks)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (program) DO UPDATE SET
-                posts=EXCLUDED.posts, total_impressions=EXCLUDED.total_impressions,
-                total_reach=EXCLUDED.total_reach, total_engagement=EXCLUDED.total_engagement,
-                avg_engagement_rate=EXCLUDED.avg_engagement_rate,
-                total_video_views=EXCLUDED.total_video_views,
-                total_watch_time=EXCLUDED.total_watch_time,
-                total_clicks=EXCLUDED.total_clicks
-            """,
-            [r["program"], r["category"], int(r["posts"]),
-             int(r["total_impressions"]), int(r["total_reach"]),
-             int(r["total_engagement"]), float(r["avg_engagement_rate"]),
-             int(r["total_video_views"]), int(r["total_watch_time"]),
-             int(r["total_clicks"])],
-        )
+    psycopg2.extras.execute_values(
+        cur,
+        """
+        INSERT INTO staging.raw_program_performance
+            (program, category, posts, total_impressions, total_reach,
+             total_engagement, avg_engagement_rate, total_video_views,
+             total_watch_time, total_clicks)
+        VALUES %s
+        ON CONFLICT (program) DO UPDATE SET
+            posts=EXCLUDED.posts, total_impressions=EXCLUDED.total_impressions,
+            total_reach=EXCLUDED.total_reach, total_engagement=EXCLUDED.total_engagement,
+            avg_engagement_rate=EXCLUDED.avg_engagement_rate,
+            total_video_views=EXCLUDED.total_video_views,
+            total_watch_time=EXCLUDED.total_watch_time,
+            total_clicks=EXCLUDED.total_clicks
+        """,
+        values,
+        page_size=500,
+    )
     cur.close()
 
 
@@ -480,9 +546,11 @@ def _insert_quality_log(conn, report: QualityReport, run_id: str) -> None:
     psycopg2.extras.execute_values(
         cur,
         "INSERT INTO staging.quality_audit_log "
-        "(run_id, post_id, pass_name, field, old_value, new_value, action) VALUES %s",
+        "(run_id, post_id, pass_name, field, old_value, new_value, action, severity) "
+        "VALUES %s",
         [(run_id, e["post_id"], e["pass"], e["field"],
-          e["old_value"], e["new_value"], e["action"]) for e in entries],
+          e["old_value"], e["new_value"], e["action"], e.get("severity", "INFO"))
+         for e in entries],
         page_size=500,
     )
     cur.close()
@@ -530,50 +598,90 @@ def run(data_dir: Path) -> QualityReport:
     run_id = started_at.strftime("%Y%m%d_%H%M%S")
     log.info(f"=== Extract & Load (Incremental) | run_id={run_id} ===")
 
-    # ── 1. Load raw files ─────────────────────────────────────────────────────
-    all_raw: list[dict] = []
-    for _platform, filename in PLATFORM_FILES.items():
-        path = data_dir / filename
-        if not path.exists():
-            log.warning(f"Source file not found: {path}")
-            continue
-        records = load_json_file(path)
-        log.info(f"  Loaded {len(records):,} records ← {filename}")
-        all_raw.extend(records)
-
-    if not all_raw:
-        raise FileNotFoundError(f"No source files found in {data_dir}")
-    log.info(f"Total raw records: {len(all_raw):,}")
-
-    # ── 2. Load CSV reference files ───────────────────────────────────────────
-    program_csv: list[dict] = []
-    hashtag_csv: list[dict] = []
-    for key, filename in CSV_FILES.items():
-        path = data_dir / filename
-        if not path.exists():
-            log.warning(f"CSV not found: {path}")
-            continue
-        rows = load_csv_file(path)
-        if key == "top_programs_performance":
-            program_csv = rows
-        else:
-            hashtag_csv = rows
-        log.info(f"  Loaded {len(rows):,} CSV rows ← {filename}")
-
-    # ── 3. Data quality pipeline ──────────────────────────────────────────────
-    log.info("Running data quality pipeline...")
-    clean_records, report = clean_and_validate(all_raw, program_csv, hashtag_csv)
-
-    # ── 4. Incremental load (schema is assumed to exist — see scripts/init_db.py) ──
+    # ── 0. Open DB connection + record run start FIRST ───────────────────────
+    # If we fail anywhere below, staging.pipeline_runs at least shows
+    # `status='FAILED'` for this run_id. Previously, failures in file load
+    # or quality cleaning left no DB trace at all.
     conn = get_conn()
-    change_stats = ChangeStats()
     try:
-        cur = conn.cursor()
-        cur.close()
-
         _start_run(conn, run_id, started_at)
+        conn.commit()
+    except Exception:
+        conn.close()
+        raise
 
-        # ── 5. Incremental upsert with change tracking ────────────────────────
+    # Locals referenced by the failure-path _finish_run. Initialised here so
+    # they always have a defined value even if we crash before assigning them.
+    all_raw: list[dict] = []
+    change_stats = ChangeStats()
+    report: QualityReport | None = None
+    validation_failures = []
+
+    try:
+        # ── 1. Load raw files + source-boundary validation ───────────────────────
+        # Validation runs PER FILE so we can pinpoint which platform export is
+        # malformed if anything fails. Per-record failures are collected (one
+        # bad post never tanks a whole load) and persisted to the audit table
+        # later in this run.
+        from etl.schemas import validate_raw_records
+        for _platform, filename in PLATFORM_FILES.items():
+            path = data_dir / filename
+            if not path.exists():
+                log.warning(f"Source file not found: {path}")
+                continue
+            records = load_json_file(path)
+            valid, failures = validate_raw_records(records, source_file=filename)
+            log.info(
+                f"  Loaded {len(records):,} records ← {filename} "
+                f"(validated: {len(valid):,} ok, {len(failures):,} rejected)"
+            )
+            if failures:
+                for f in failures[:3]:  # show first 3 to avoid spam
+                    log.warning(f"    rejected post {f.post_id}: {f.error}")
+                if len(failures) > 3:
+                    log.warning(f"    … and {len(failures) - 3} more rejections")
+            all_raw.extend(valid)
+            validation_failures.extend(failures)
+
+        if not all_raw:
+            raise FileNotFoundError(f"No source files found in {data_dir}")
+        log.info(f"Total raw records: {len(all_raw):,} "
+                 f"({len(validation_failures)} dropped at source validation)")
+
+        # ── 2. Load CSV reference files ───────────────────────────────────────────
+        program_csv: list[dict] = []
+        hashtag_csv: list[dict] = []
+        for key, filename in CSV_FILES.items():
+            path = data_dir / filename
+            if not path.exists():
+                log.warning(f"CSV not found: {path}")
+                continue
+            rows = load_csv_file(path)
+            if key == "top_programs_performance":
+                program_csv = rows
+            else:
+                hashtag_csv = rows
+            log.info(f"  Loaded {len(rows):,} CSV rows ← {filename}")
+
+        # ── 3. Data quality pipeline ──────────────────────────────────────────────
+        log.info("Running data quality pipeline...")
+        clean_records, report = clean_and_validate(all_raw, program_csv, hashtag_csv)
+
+        # Fold source-boundary validation failures into the same report so they
+        # land in staging.quality_audit_log alongside the cleaning-engine audit.
+        for f in validation_failures:
+            report.record(
+                post_id=f.post_id,
+                pass_name="source_validation",
+                field_name=f.source_file,
+                old_val=f"index={f.post_index}",
+                new_val=f.error[:200],
+                action="DROPPED",
+            )
+        report.total_input += len(validation_failures)
+        report.dropped     += len(validation_failures)
+
+        # ── 4. Incremental upsert with change tracking ────────────────────────
         staging_rows = [flatten_to_staging_row(r) for r in clean_records]
         change_stats = _upsert_posts_incremental(conn, staging_rows, run_id)
         conn.commit()
@@ -583,7 +691,7 @@ def run(data_dir: Path) -> QualityReport:
             f"{change_stats.deleted} DELETED"
         )
 
-        # ── 6. Hashtags ───────────────────────────────────────────────────────
+        # ── 5. Hashtags ───────────────────────────────────────────────────────
         hashtag_pairs = [
             {"post_id": pid, "hashtag": tag}
             for r in clean_records
@@ -605,17 +713,29 @@ def run(data_dir: Path) -> QualityReport:
 
         _finish_run(conn, run_id, change_stats,
                     report.total_input, report.total_output)
+        conn.commit()
 
     except Exception as e:
-        conn.rollback()
-        _finish_run(conn, run_id, change_stats,
-                    len(all_raw), 0, "FAILED", str(e))
-        conn.close()
+        log.error(f"Pipeline failed: {e}", exc_info=True)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        # Best-effort: record FAILED status with whatever counts we have.
+        try:
+            total_input = report.total_input if report else len(all_raw)
+            _finish_run(conn, run_id, change_stats, total_input, 0, "FAILED", str(e))
+            conn.commit()
+        except Exception as inner:
+            log.error(f"Also failed to record FAILED status: {inner}")
         raise
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
-    # ── 7. Save JSON quality report ───────────────────────────────────────────
+    # ── 6. Save JSON quality report ───────────────────────────────────────────
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     report_path = REPORTS_DIR / f"quality_report_{run_id}.json"
     with open(report_path, "w", encoding="utf-8") as f:
@@ -630,6 +750,7 @@ def run(data_dir: Path) -> QualityReport:
                     "updated":       change_stats.updated,
                     "deleted":       change_stats.deleted,
                     "audit_entries": len(report.entries),
+                    "error_count":   report.error_count,
                 },
                 "entries": report.to_records(),
             },

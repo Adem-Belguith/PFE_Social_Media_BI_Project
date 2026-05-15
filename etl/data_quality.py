@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+import numpy as np
+
 # Allow running standalone without the package structure
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 try:
@@ -49,10 +51,10 @@ try:
         ZERO_FLAG_METRICS,
     )
 except ImportError:
-    # Fallback defaults when running standalone
+    # Fallback defaults when running standalone — must match config/settings.py
     VALID_PLATFORMS = {"Facebook", "Instagram", "LinkedIn", "YouTube"}
     DATE_MIN = "2020-01-01"
-    DATE_MAX = "2030-01-01"
+    DATE_MAX = "2030-12-31"
     METRIC_RANGES = {
         "impressions": (0, 10_000_000), "reach": (0, 10_000_000),
         "likes": (0, 500_000), "comments": (0, 100_000),
@@ -77,8 +79,21 @@ FLOAT_METRICS = ["avg_view_duration_seconds", "engagement_rate", "ctr"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Audit entry
+# Audit entry — every mutation in the cleaning pipeline produces one of these.
+# The severity field lets the post-load gate fail only on ERROR-class issues,
+# while INFO/WARN entries are recorded for audit but don't block the warehouse.
 # ─────────────────────────────────────────────────────────────────────────────
+# Default severity per action. Overridable per-record by passing `severity=`
+# explicitly to `report.record()`.
+DEFAULT_SEVERITY: dict[str, str] = {
+    "FIXED":      "INFO",     # auto-corrected something benign
+    "CAPPED":     "WARN",     # value was clipped — possible data quality issue
+    "FLAGGED":    "WARN",     # noted for review but not changed
+    "RECOMPUTED": "INFO",     # we replaced an API rate with our recomputed one
+    "DROPPED":    "ERROR",    # a record was discarded — by definition data loss
+}
+
+
 @dataclass
 class AuditEntry:
     post_id:   str
@@ -86,7 +101,8 @@ class AuditEntry:
     field:     str
     old_value: Any
     new_value: Any
-    action:    str    # FIXED | CAPPED | DROPPED | FLAGGED | RECOMPUTED
+    action:    str           # FIXED | CAPPED | DROPPED | FLAGGED | RECOMPUTED
+    severity:  str = "INFO"  # INFO | WARN | ERROR
 
     def to_dict(self) -> dict:
         return {
@@ -96,6 +112,7 @@ class AuditEntry:
             "old_value": str(self.old_value)[:200],
             "new_value": str(self.new_value)[:200],
             "action":    self.action,
+            "severity":  self.severity,
         }
 
 
@@ -113,9 +130,18 @@ class QualityReport:
     _counters: dict = field(default_factory=lambda: defaultdict(int))
 
     def record(self, post_id: str, pass_name: str, field_name: str,
-               old_val: Any, new_val: Any, action: str) -> None:
-        self.entries.append(AuditEntry(post_id, pass_name, field_name, old_val, new_val, action))
+               old_val: Any, new_val: Any, action: str,
+               severity: str | None = None) -> None:
+        sev = severity or DEFAULT_SEVERITY.get(action, "INFO")
+        self.entries.append(AuditEntry(
+            post_id, pass_name, field_name, old_val, new_val, action, sev,
+        ))
         self._counters[f"{pass_name}:{action}"] += 1
+
+    @property
+    def error_count(self) -> int:
+        """Number of ERROR-severity audit entries — drives the quality gate."""
+        return sum(1 for e in self.entries if e.severity == "ERROR")
 
     def summary(self) -> str:
         lines = [
@@ -445,47 +471,78 @@ def pass_er_recalculation(record: dict, report: QualityReport) -> dict:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Pass 10a — IQR outlier detection + capping
+# Pass 10a — IQR outlier detection + capping (per-platform, interpolated)
+#
+# Why per-platform:
+#   A 4-hour watch_time is normal for YouTube and physically impossible on
+#   LinkedIn. Pooling all platforms together blurs the distributions and
+#   produces fences that under-detect YouTube outliers while over-detecting
+#   LinkedIn ones. Each platform gets its own Q1/Q3.
+#
+# Why interpolated quartiles:
+#   `vals[n // 4]` is the nearest-rank method, which gives meaningfully
+#   different fences on small samples than the linear-interpolation method
+#   used by numpy/pandas/Excel/R. numpy.percentile with method="linear"
+#   matches the textbook definition and what BI reviewers will expect.
 # ─────────────────────────────────────────────────────────────────────────────
+def _compute_fences(values: list[float]) -> tuple[float, float] | None:
+    """Return (lower_fence, upper_fence) using interpolated quartiles + IQR rule.
+
+    Returns None when there are too few samples or no spread to act on.
+    """
+    if len(values) < 4:
+        return None
+    q1, q3 = np.percentile(values, [25, 75], method="linear")
+    iqr = q3 - q1
+    if iqr == 0:
+        return None
+    return (
+        float(q1 - OUTLIER_IQR_MULTIPLIER * iqr),
+        float(q3 + OUTLIER_IQR_MULTIPLIER * iqr),
+    )
+
+
 def pass_outlier_detection(records: list[dict], report: QualityReport) -> list[dict]:
-    for metric in OUTLIER_METRICS:
-        vals = sorted(r["metrics"].get(metric, 0) for r in records)
-        n    = len(vals)
-        if n < 4:
-            continue
-        q1 = vals[n // 4]
-        q3 = vals[3 * n // 4]
-        iqr = q3 - q1
-        if iqr == 0:
-            continue
-        lower_fence = q1 - OUTLIER_IQR_MULTIPLIER * iqr
-        upper_fence = q3 + OUTLIER_IQR_MULTIPLIER * iqr
+    # Group records by platform so each platform gets its own fences.
+    by_platform: dict[str, list[dict]] = defaultdict(list)
+    for r in records:
+        by_platform[r.get("platform", "UNKNOWN")].append(r)
 
-        log.info(
-            f"[outlier:{metric}] Q1={q1:,.0f} Q3={q3:,.0f} "
-            f"IQR={iqr:,.0f} lower={lower_fence:,.0f} upper={upper_fence:,.0f}"
-        )
-
-        for r in records:
-            pid = r["post_id"]
-            val = r["metrics"].get(metric, 0)
-            flags = r.setdefault("quality_flags", [])
-
-            is_outlier = val > upper_fence or (lower_fence > 0 and val < lower_fence)
-            if not is_outlier:
+    for platform, platform_records in by_platform.items():
+        for metric in OUTLIER_METRICS:
+            vals = [r["metrics"].get(metric, 0) for r in platform_records]
+            fences = _compute_fences(vals)
+            if fences is None:
                 continue
+            lower_fence, upper_fence = fences
 
-            # Store original value before mutation
-            r["metrics"][f"{metric}_original"] = val
-            flags.append(f"outlier_{metric}")
+            q1, q3 = np.percentile(vals, [25, 75], method="linear")
+            log.info(
+                f"[outlier:{platform}:{metric}] n={len(vals)} "
+                f"Q1={q1:,.0f} Q3={q3:,.0f} IQR={q3-q1:,.0f} "
+                f"lower={lower_fence:,.0f} upper={upper_fence:,.0f}"
+            )
 
-            if OUTLIER_ACTION == "cap":
-                capped = min(val, upper_fence) if val > upper_fence else max(val, lower_fence)
-                r["metrics"][metric] = int(capped) if metric in INT_METRICS else round(capped, 6)
-                report.record(pid, "outlier_detection", metric, val, r["metrics"][metric], "CAPPED")
+            for r in platform_records:
+                pid = r["post_id"]
+                val = r["metrics"].get(metric, 0)
+                flags = r.setdefault("quality_flags", [])
 
-            else:
-                report.record(pid, "outlier_detection", metric, val, val, "FLAGGED")
+                is_outlier = val > upper_fence or (lower_fence > 0 and val < lower_fence)
+                if not is_outlier:
+                    continue
+
+                # Store original value before mutation for audit / ML feature work
+                r["metrics"][f"{metric}_original"] = val
+                flags.append(f"outlier_{metric}")
+
+                if OUTLIER_ACTION == "cap":
+                    capped = min(val, upper_fence) if val > upper_fence else max(val, lower_fence)
+                    r["metrics"][metric] = int(capped) if metric in INT_METRICS else round(capped, 6)
+                    report.record(pid, "outlier_detection", metric, val,
+                                  r["metrics"][metric], "CAPPED")
+                else:
+                    report.record(pid, "outlier_detection", metric, val, val, "FLAGGED")
 
     return records
 

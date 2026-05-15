@@ -31,6 +31,38 @@ Star schema layout:
 Tables produced:
   Dimensions : dim_platform, dim_program, dim_date, dim_city, dim_hashtag
   Facts      : fact_post_metrics, fact_hashtag_performance
+
+Design decisions worth defending in a viva
+------------------------------------------
+1. **engagement_rate = engagement_total / reach (NOT / impressions).**
+   The Express FM source API confirms this definition: ER is computed against
+   `reach` (unique people reached), not `impressions` (total views including
+   repeats). Pass 8 in the data-quality engine recomputes both `er_by_reach`
+   and `er_by_impressions` so downstream consumers can choose, but the
+   canonical "ER" is reach-based throughout this codebase and in Power BI.
+
+2. **Soft-delete in staging, hard-delete in fact.**
+   When a post disappears from a source export, the extract-load stage marks
+   it `is_deleted = TRUE` in `staging.raw_posts` (kept forever for audit /
+   change-history). The transform stage then physically DELETEs the
+   corresponding fact rows from `warehouse.fact_post_metrics`. Rationale:
+     - The warehouse should reflect *current truth* — what posts exist today.
+     - The audit trail (when/why a post disappeared) lives in staging
+       (`staging.raw_posts.is_deleted` + `staging.post_change_log`).
+     - This pattern keeps Power BI visuals reflective of live state while
+       preserving full forensic history for governance / debugging.
+
+3. **dim_date pre-populated 2020-01-01 → 2030-12-31 at init time.**
+   Without future dates in `dim_date`, ML trend forecasts predicting beyond
+   the current data window produce BLANK rows on Power BI visuals. Seeding
+   the dimension once at `scripts/init_db.py` time avoids that whole class
+   of join failures, at a cost of ~4000 sentinel dim rows.
+
+4. **Hashtag fact uses re-aggregation, not surgical DELETE, on soft-delete.**
+   Previously a `DELETE … WHERE hashtag IN … AND tuple IN …` could wipe
+   rows shared between deleted and non-deleted posts. The current
+   `WHERE NOT EXISTS (…active post…)` correctly removes only orphaned
+   tuples. See the "(delete sync)" step below.
 """
 
 import logging
@@ -198,6 +230,33 @@ MIGRATION_DDL = [
     # not referenced by any FK. Power BI should be reconnected to the new fact table.
     """
     DROP TABLE IF EXISTS warehouse.bridge_post_hashtag
+    """,
+    # v5 migration: pre-populate dim_date with a 10-year window (2020 → 2030).
+    # Previously dim_date only contained dates that appeared in posts, which
+    # meant ML trend forecasts predicting future dates had nothing to join
+    # against in Power BI (BLANK rows on the visual). Idempotent via
+    # ON CONFLICT — re-running is safe and adds nothing.
+    """
+    INSERT INTO warehouse.dim_date
+        (date_id, full_date, year, month, week,
+         day_of_week, season, is_weekend, month_name)
+    SELECT
+        TO_CHAR(d, 'YYYYMMDD')::INTEGER,
+        d::DATE,
+        EXTRACT(YEAR  FROM d)::INTEGER,
+        EXTRACT(MONTH FROM d)::INTEGER,
+        EXTRACT(WEEK  FROM d)::INTEGER,
+        TO_CHAR(d, 'FMDay'),
+        CASE
+            WHEN EXTRACT(MONTH FROM d) IN (12,1,2)  THEN 'Winter'
+            WHEN EXTRACT(MONTH FROM d) IN (3,4,5)   THEN 'Spring'
+            WHEN EXTRACT(MONTH FROM d) IN (6,7,8)   THEN 'Summer'
+            ELSE 'Autumn'
+        END,
+        EXTRACT(DOW FROM d) IN (0, 6),
+        TO_CHAR(d, 'FMMonth')
+    FROM generate_series('2020-01-01'::DATE, '2030-12-31'::DATE, '1 day'::INTERVAL) AS d
+    ON CONFLICT (date_id) DO NOTHING
     """,
 ]
 
@@ -403,19 +462,25 @@ STEPS = [
             updated_at       = NOW()
     """),
 
-    # Soft-delete propagation for hashtag fact
+    # Soft-delete propagation for hashtag fact.
+    #
+    # The previous implementation used two independent `IN` subqueries which
+    # could wipe rows shared between deleted and active posts. The correct
+    # behaviour is to delete only fact rows whose (hashtag, platform, program,
+    # date) tuple is no longer represented in active staging. We do that by
+    # finding the tuples that have at least one deleted post AND zero active
+    # posts — those are the orphans.
     ("fact_hashtag_performance (delete sync)", """
-        DELETE FROM warehouse.fact_hashtag_performance
-        WHERE hashtag IN (
-            SELECT LOWER(TRIM(h.hashtag))
+        DELETE FROM warehouse.fact_hashtag_performance f
+        WHERE NOT EXISTS (
+            SELECT 1
             FROM staging.raw_post_hashtags h
             JOIN staging.raw_posts p ON p.post_id = h.post_id
-            WHERE p.is_deleted = TRUE
-        )
-        AND (platform, program, published_date) IN (
-            SELECT p.platform, p.program, p.published_date
-            FROM staging.raw_posts p
-            WHERE p.is_deleted = TRUE
+            WHERE LOWER(TRIM(h.hashtag))   = f.hashtag
+              AND p.platform               = f.platform
+              AND p.program                = f.program
+              AND p.published_date         = f.published_date
+              AND p.is_deleted             = FALSE
         )
     """),
 ]
@@ -511,7 +576,13 @@ def run() -> None:
     if all_passed:
         log.info("=== Transform complete — all assertions passed ===")
     else:
-        log.warning("=== Transform complete — some assertions FAILED ===")
+        # Fail loud — silently producing wrong warehouse data is the worst
+        # possible outcome. Both standalone runs (run_pipeline.py) and the
+        # Airflow quality_gate task surface this failure now.
+        raise RuntimeError(
+            "Warehouse quality gate failed — one or more post-load assertions "
+            "returned non-zero counts. Inspect the [✗ FAIL] log lines above."
+        )
 
 
 if __name__ == "__main__":
