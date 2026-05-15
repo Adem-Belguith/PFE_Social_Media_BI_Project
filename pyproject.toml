@@ -1,0 +1,42 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Express FM — Python project metadata + lint config
+# Minimal: only ruff is configured here. Project deps live in requirements.txt.
+# ─────────────────────────────────────────────────────────────────────────────
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [
+    ".venv",
+    "logs",
+    "reports",
+    "data",
+    "airflow_db_data",
+    "expressfm_db_data",
+]
+
+[tool.ruff.lint]
+# Start lenient and tighten over time.
+#   E, W  — pycodestyle errors / warnings
+#   F     — pyflakes (undefined names, unused imports, …)
+#   I     — isort (import order)
+#   B     — bugbear (likely bugs)
+#   UP    — pyupgrade (modern syntax hints)
+select = ["E", "W", "F", "I", "B", "UP"]
+ignore = [
+    "E501",   # line too long — many SQL strings exceed 110 cols by design
+    "B008",   # function call in default arg — used for sentinel defaults
+    "UP007",  # `Optional[X]` vs `X | None` — both fine, don't churn the codebase
+    "E402",   # module import not at top — intentional `sys.path.insert(); import` pattern
+              # documented in CLAUDE.md (Conventions). Used in every etl/*.py and dags/*.py.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**.py" = [
+    "F401",  # test files may import passes for re-export checks
+    "E702",  # compact one-line setup (r = prep(); rpt = QualityReport()) is intentional style
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v --tb=short"
