@@ -25,6 +25,7 @@ ML_DDL_STATEMENTS = [
         predicted_lower             DOUBLE PRECISION,  -- conformal 10th pct
         predicted_upper             DOUBLE PRECISION,  -- conformal 90th pct
         conformal_alpha             DOUBLE PRECISION,  -- e.g. 0.2 for 80% interval
+        shap_top_features           JSONB,             -- top-K SHAP attributions (step 10)
         prediction_error            DOUBLE PRECISION,
         abs_error_pct               DOUBLE PRECISION,
         split                       TEXT,             -- 'train' or 'holdout'
@@ -217,6 +218,9 @@ ML_MIGRATIONS: list[str] = [
     "ADD COLUMN IF NOT EXISTS predicted_upper DOUBLE PRECISION",
     "ALTER TABLE warehouse.ml_engagement_predictions "
     "ADD COLUMN IF NOT EXISTS conformal_alpha DOUBLE PRECISION",
+    # ── ml_engagement_predictions: SHAP top-K features (step 10) ─────────────
+    "ALTER TABLE warehouse.ml_engagement_predictions "
+    "ADD COLUMN IF NOT EXISTS shap_top_features JSONB",
     # ── ml_performance_labels: + split column, composite PK ──────────────────
     _MIGRATION_COMPOSITE_PK_TEMPLATE.format(
         table="ml_performance_labels",

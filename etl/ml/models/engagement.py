@@ -39,6 +39,7 @@ import pandas as pd
 from lightgbm import LGBMRegressor
 from mapie.regression import SplitConformalRegressor
 
+from etl.ml.explain import compute_shap_top_features
 from etl.ml.features import FeaturePipeline
 from etl.ml.metrics import regression_metrics
 
@@ -64,13 +65,16 @@ def train(
     learning_rate: float = 0.05,
     num_leaves: int = 31,
     min_child_samples: int = 20,
-) -> tuple[SplitConformalRegressor, dict]:
+) -> tuple[SplitConformalRegressor, LGBMRegressor, dict]:
     """Fit LightGBM on actual_train; conformalize on the held-back calib slice.
 
     Returns
     -------
     sc_model    : a SplitConformalRegressor — call .predict() for point and
                   .predict_interval() for (lower, upper) bounds.
+    base_lgbm   : the fitted LightGBM underneath the conformal wrapper —
+                  passed to TreeSHAP at score time for per-prediction
+                  feature attribution (step 10).
     metrics     : dict including train MAE on actual_train (sanity number;
                   honest holdout MAE comes from `evaluate()`).
     """
@@ -95,13 +99,17 @@ def train(
         random_state=42,
         verbosity=-1,
     )
+    # Fit the LightGBM ourselves so we keep a handle on it for TreeSHAP.
+    # MAPIE's SplitConformalRegressor would also fit it internally but the
+    # fitted instance isn't part of its stable public API across versions.
+    base.fit(X_at, y_at)
+
     sc_model = SplitConformalRegressor(
         estimator=base,
         confidence_level=1 - CONFORMAL_ALPHA,
         conformity_score="absolute",
-        prefit=False,
+        prefit=True,
     )
-    sc_model.fit(X_at, y_at)
     sc_model.conformalize(X_cal, y_cal)
 
     train_pred = sc_model.predict(X_at)
@@ -113,7 +121,7 @@ def train(
         f"[engagement] train MAE={train_metrics['train_mae']:.4f} "
         f"(actual_train={len(actual_train)}, calib={len(calib)})"
     )
-    return sc_model, train_metrics
+    return sc_model, base, train_metrics
 
 
 def evaluate(
@@ -161,17 +169,22 @@ def score_full(
     full_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
     sc_model: SplitConformalRegressor,
+    base_lgbm: LGBMRegressor,
     train_post_ids: set,
     model_version: str,
 ) -> pd.DataFrame:
-    """Score every post; return DataFrame matching ml_engagement_predictions schema
-    (including the new predicted_lower / predicted_upper / conformal_alpha cols)."""
+    """Score every post; emit point + interval + SHAP top-K JSONB."""
     X = feat_pipe.transform(full_df)[feat_pipe.all_features].values
     # MAPIE 1.x predict_interval -> (y_pred, y_pis) with y_pis shape (n, 2, n_alphas)
     y_pred, y_pis = sc_model.predict_interval(X)
     y_pred = np.asarray(y_pred).reshape(-1).clip(0, 1)
     y_lower = np.asarray(y_pis[:, 0, 0]).clip(0, 1)
     y_upper = np.asarray(y_pis[:, 1, 0]).clip(0, 1)
+
+    # Per-prediction SHAP top-K via TreeExplainer on the underlying LightGBM.
+    shap_json = compute_shap_top_features(
+        base_lgbm, X, feat_pipe.all_features, top_k=5
+    )
 
     out = full_df[["post_id", "platform", "program", "published_date",
                    "engagement_rate"]].copy()
@@ -180,6 +193,7 @@ def score_full(
     out["predicted_lower"] = y_lower
     out["predicted_upper"] = y_upper
     out["conformal_alpha"] = CONFORMAL_ALPHA
+    out["shap_top_features"] = shap_json
     out["prediction_error"] = out["actual_engagement_rate"] - out["predicted_engagement_rate"]
     out["abs_error_pct"] = (
         np.abs(out["prediction_error"]) /

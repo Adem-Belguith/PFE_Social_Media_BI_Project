@@ -16,6 +16,11 @@ lightgbm==4.6.0
 # top of the base regressor. Provides coverage GUARANTEES rather than the
 # point-estimate-as-quantile approximation used previously.
 mapie==1.4.0
+# Per-prediction feature attribution via TreeSHAP (exact, polynomial-time
+# for tree ensembles). Used in etl/ml/explain.py to write a top-K
+# `shap_top_features` JSONB column per prediction so Power BI can answer
+# "WHY did the model predict this value for this post?" for every row.
+shap==0.51.0
 
 # ── Validation ────────────────────────────────────────────────────────────────
 # Source-boundary validation: fail loud on malformed API payloads at extract
