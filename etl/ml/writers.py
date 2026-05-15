@@ -1,0 +1,139 @@
+"""
+DB writers — keep history (do not TRUNCATE) so backtesting is possible.
+
+The previous design did `TRUNCATE TABLE ml_* CASCADE` before every insert,
+which made the `scored_at` timestamp meaningless and prevented any
+"would last week's recommendation have worked?" analysis.
+
+The new pattern uses (post_id, model_version) as a composite PK with
+INSERT … ON CONFLICT DO UPDATE — same `model_version` overwrites,
+different `model_version` accumulates as a new generation. Older
+generations can be pruned with a retention query if storage grows.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import pandas as pd
+import psycopg2.extras
+
+log = logging.getLogger(__name__)
+
+
+def upsert_predictions(
+    conn,
+    table: str,
+    df: pd.DataFrame,
+    conflict_cols: tuple[str, ...] = ("post_id", "model_version"),
+) -> int:
+    """INSERT … ON CONFLICT DO UPDATE for an ML output DataFrame."""
+    if df.empty:
+        log.info(f"  [writers] {table}: 0 rows (empty input, skipping)")
+        return 0
+
+    cols = list(df.columns)
+    col_list = ", ".join(cols)
+    conflict_list = ", ".join(conflict_cols)
+    update_cols = [c for c in cols if c not in conflict_cols]
+    update_clause = ", ".join(f"{c} = EXCLUDED.{c}" for c in update_cols)
+
+    rows = [tuple(row) for row in df.itertuples(index=False, name=None)]
+
+    cur = conn.cursor()
+    try:
+        psycopg2.extras.execute_values(
+            cur,
+            f"INSERT INTO {table} ({col_list}) VALUES %s "
+            f"ON CONFLICT ({conflict_list}) DO UPDATE SET {update_clause}",
+            rows,
+            page_size=500,
+        )
+    finally:
+        cur.close()
+    log.info(f"  [writers] {table}: {len(rows):,} rows upserted")
+    return len(rows)
+
+
+def truncate_and_insert(conn, table: str, df: pd.DataFrame) -> int:
+    """For tables without natural PK (forecast grids) — replace all rows."""
+    if df.empty:
+        log.info(f"  [writers] {table}: 0 rows (empty input, skipping)")
+        return 0
+
+    cur = conn.cursor()
+    try:
+        cur.execute(f"TRUNCATE TABLE {table}")
+        cols = list(df.columns)
+        col_list = ", ".join(cols)
+        rows = [tuple(row) for row in df.itertuples(index=False, name=None)]
+        psycopg2.extras.execute_values(
+            cur,
+            f"INSERT INTO {table} ({col_list}) VALUES %s",
+            rows,
+            page_size=500,
+        )
+    finally:
+        cur.close()
+    log.info(f"  [writers] {table}: {len(rows):,} rows replaced")
+    return len(rows)
+
+
+def record_model_run(
+    conn,
+    run_id: str,
+    model_name: str,
+    model_version: str,
+    train_n: int,
+    holdout_n: int,
+    holdout_metrics: dict,
+    train_metrics: dict | None = None,
+    params: dict | None = None,
+    notes: str | None = None,
+) -> None:
+    """Append one row to warehouse.ml_model_runs per training run."""
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO warehouse.ml_model_runs (
+                run_id, model_name, model_version,
+                train_n, holdout_n,
+                holdout_metrics, train_metrics, params, notes
+            ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s)
+            ON CONFLICT (run_id) DO NOTHING
+            """,
+            (
+                run_id, model_name, model_version,
+                train_n, holdout_n,
+                json.dumps(_json_safe(holdout_metrics)),
+                json.dumps(_json_safe(train_metrics or {})),
+                json.dumps(_json_safe(params or {})),
+                notes,
+            ),
+        )
+    finally:
+        cur.close()
+    log.info(f"  [writers] ml_model_runs: recorded {model_name} run {run_id}")
+
+
+def _json_safe(obj):
+    """Recursively coerce numpy / pandas scalars to JSON-serialisable types."""
+    import numpy as np
+
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, list | tuple):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, pd.Timestamp):
+        return obj.isoformat()
+    return obj
