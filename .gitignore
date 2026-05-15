@@ -51,10 +51,12 @@ Thumbs.db
 *.sql
 dump.sql
 
-# Reports (keep these if you want to track them)
-# reports/
+# Reports — per-run audit JSON (one per pipeline execution).
+# These are run artifacts, like logs; the database holds the same data.
+reports/
 
-# Pytest
+# Pytest / Ruff caches
 .pytest_cache/
+.ruff_cache/
 .coverage
 htmlcov/

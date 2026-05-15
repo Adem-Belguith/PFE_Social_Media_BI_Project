@@ -47,7 +47,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from config.settings import LOG_FORMAT, LOG_LEVEL
 from etl.db import get_conn
-from etl.extract_load import STAGING_DDL, STAGING_INDEXES
+from etl.extract_load import STAGING_DDL, STAGING_INDEXES, STAGING_MIGRATIONS
 from etl.transform import (
     MIGRATION_DDL,
     WAREHOUSE_DDL_STATEMENTS,
@@ -66,6 +66,9 @@ def _split_sql(block: str) -> list[str]:
 def init_staging(cur) -> None:
     log.info("[staging] creating schema + tables...")
     for stmt in _split_sql(STAGING_DDL):
+        cur.execute(stmt)
+    log.info("[staging] running migrations...")
+    for stmt in STAGING_MIGRATIONS:
         cur.execute(stmt)
     log.info("[staging] creating indexes...")
     for idx in STAGING_INDEXES:

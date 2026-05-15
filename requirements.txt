@@ -10,6 +10,11 @@ numpy==2.4.4
 pandas==3.0.2
 scikit-learn==1.8.0
 
+# ── Validation ────────────────────────────────────────────────────────────────
+# Source-boundary validation: fail loud on malformed API payloads at extract
+# time, instead of producing silent drops mid-pipeline. Used in etl/schemas.py.
+pydantic==2.13.4
+
 # ── Testing ───────────────────────────────────────────────────────────────────
 pytest==9.0.3
 

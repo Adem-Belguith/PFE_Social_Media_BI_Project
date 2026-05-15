@@ -275,3 +275,110 @@ class TestFullPipeline:
         clean, _ = clean_and_validate([r_hi, r_lo])
         rates = {r["post_id"]: r["metrics"]["er_by_reach"] for r in clean}
         assert rates["hi"] > rates["lo"]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Severity model — INFO / WARN / ERROR on every audit entry
+# ─────────────────────────────────────────────────────────────────────────────
+class TestSeverityModel:
+    def test_dropped_defaults_to_error(self):
+        rpt = QualityReport()
+        rpt.record("p1", "x", "y", None, None, "DROPPED")
+        assert rpt.entries[0].severity == "ERROR"
+        assert rpt.error_count == 1
+
+    def test_capped_and_flagged_default_to_warn(self):
+        rpt = QualityReport()
+        rpt.record("p1", "x", "y", 1, 0, "CAPPED")
+        rpt.record("p2", "x", "y", 1, 0, "FLAGGED")
+        assert all(e.severity == "WARN" for e in rpt.entries)
+        assert rpt.error_count == 0
+
+    def test_fixed_and_recomputed_default_to_info(self):
+        rpt = QualityReport()
+        rpt.record("p1", "x", "y", 1, 0, "FIXED")
+        rpt.record("p2", "x", "y", 1, 0, "RECOMPUTED")
+        assert all(e.severity == "INFO" for e in rpt.entries)
+        assert rpt.error_count == 0
+
+    def test_explicit_severity_overrides_default(self):
+        rpt = QualityReport()
+        rpt.record("p1", "x", "y", 1, 0, "FLAGGED", severity="ERROR")
+        assert rpt.entries[0].severity == "ERROR"
+        assert rpt.error_count == 1
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Per-platform outlier fences — a YouTube outlier doesn't shift LinkedIn's fences
+# ─────────────────────────────────────────────────────────────────────────────
+class TestPerPlatformOutliers:
+    def test_youtube_extreme_does_not_affect_linkedin_fences(self):
+        """A 99M watch_time on YouTube must not cap a normal LinkedIn post."""
+        # prep() returns records keyed by `post_id` (post-`id`-renamed)
+        # which is the shape pass_outlier_detection expects.
+        linkedin_normal = []
+        for i in range(20):
+            r = prep(f"li{i}", watch_time_seconds=5000 + i * 10)
+            r["platform"] = "LinkedIn"
+            linkedin_normal.append(r)
+
+        youtube_normal = []
+        for i in range(20):
+            r = prep(f"yt{i}", watch_time_seconds=500_000 + i * 1000)
+            r["platform"] = "YouTube"
+            youtube_normal.append(r)
+
+        yt_outlier = prep("yt_huge", watch_time_seconds=99_000_000)
+        yt_outlier["platform"] = "YouTube"
+
+        all_records = linkedin_normal + youtube_normal + [yt_outlier]
+        result = pass_outlier_detection(all_records, QualityReport())
+
+        # The YouTube outlier is capped …
+        yt_after = next(r for r in result if r["post_id"] == "yt_huge")
+        assert yt_after["metrics"]["watch_time_seconds"] < 99_000_000
+
+        # … but no LinkedIn post is capped (its values are normal *within
+        # the LinkedIn distribution*, even though they'd be tiny vs. YouTube).
+        for r in result:
+            if r["platform"] == "LinkedIn":
+                assert "outlier_watch_time_seconds" not in r.get("quality_flags", []), \
+                    f"LinkedIn post {r['post_id']} wrongly flagged as outlier"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Source-boundary validation — pydantic schemas reject malformed envelopes
+# ─────────────────────────────────────────────────────────────────────────────
+class TestSourceValidation:
+    def test_valid_envelope_passes(self):
+        from etl.schemas import validate_raw_records
+        valid, failures = validate_raw_records([make_post("ok")], source_file="t.json")
+        assert len(valid) == 1
+        assert len(failures) == 0
+
+    def test_missing_metrics_block_rejected(self):
+        from etl.schemas import validate_raw_records
+        bad = make_post("nometrics")
+        del bad["metrics"]
+        valid, failures = validate_raw_records([bad], source_file="t.json")
+        assert len(valid) == 0
+        assert len(failures) == 1
+        assert failures[0].post_id == "nometrics"
+        assert "metrics" in failures[0].error
+
+    def test_non_dict_record_rejected(self):
+        from etl.schemas import validate_raw_records
+        valid, failures = validate_raw_records(["not a dict", 42, None], source_file="t.json")
+        assert len(valid) == 0
+        assert len(failures) == 3
+
+    def test_partial_failure_keeps_survivors(self):
+        """One bad post must not tank a batch — survivors come through."""
+        from etl.schemas import validate_raw_records
+        good = make_post("good")
+        bad  = make_post("bad"); del bad["title"]    # required field
+        valid, failures = validate_raw_records([good, bad, make_post("good2")],
+                                                source_file="t.json")
+        assert len(valid) == 2
+        assert len(failures) == 1
+        assert failures[0].post_id == "bad"
