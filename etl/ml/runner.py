@@ -1,0 +1,181 @@
+"""
+ML pipeline orchestrator.
+
+Replaces the monolithic `run()` in the old etl/ml_predictions.py with an
+explicit train → evaluate → score sequence per model. Every model run
+records a row in warehouse.ml_model_runs so holdout metrics are queryable
+from Power BI and from MLflow (later phase) without re-running training.
+
+Entry points:
+    run(dry_run: bool = False)   — called by run_pipeline.py
+    main()                       — called by the Airflow DAG
+
+Both are also re-exported from etl/ml_predictions.py as a back-compat shim,
+so neither caller needs to change.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime
+
+from etl.db import get_conn
+from etl.ml.data import load_fact_data
+from etl.ml.features import FeaturePipeline
+from etl.ml.models import anomaly, engagement, hashtag, impressions, performance, trend
+from etl.ml.splits import time_based_split
+from etl.ml.writers import record_model_run, truncate_and_insert, upsert_predictions
+
+log = logging.getLogger(__name__)
+
+MIN_ROWS_TO_TRAIN = 50
+
+
+def _make_version() -> str:
+    return datetime.now(UTC).strftime("v%Y%m%d_%H%M%S")
+
+
+def _make_run_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def run(dry_run: bool = False) -> None:
+    log.info("=== Express FM — ML pipeline ===")
+    log.info(f"  dry_run = {dry_run}")
+    model_version = _make_version()
+    log.info(f"  model_version = {model_version}")
+
+    conn = get_conn()
+    try:
+        # ── Load ──────────────────────────────────────────────────────────────
+        df = load_fact_data(conn)
+        if len(df) < MIN_ROWS_TO_TRAIN:
+            log.warning(
+                f"Only {len(df)} fact rows available "
+                f"(< {MIN_ROWS_TO_TRAIN}). Skipping ML stage."
+            )
+            return
+
+        # ── Split (time-based, honest holdout) ────────────────────────────────
+        train_df, test_df = time_based_split(df, holdout_days=30)
+        train_ids = set(train_df["post_id"])
+
+        # ── Feature pipeline fit ONCE on training data ────────────────────────
+        feat_pipe = FeaturePipeline().fit(train_df)
+
+        # ── Model 1: Engagement Rate ──────────────────────────────────────────
+        eng_model, eng_scaler, eng_train_m = engagement.train(train_df, feat_pipe)
+        eng_holdout_m = engagement.evaluate(test_df, feat_pipe, eng_model, eng_scaler)
+        eng_preds = engagement.score_full(
+            df, feat_pipe, eng_model, eng_scaler, train_ids, model_version
+        )
+
+        # ── Model 2: Impression Forecaster ────────────────────────────────────
+        imp_model, imp_train_m = impressions.train(train_df, feat_pipe)
+        imp_holdout_m = impressions.evaluate(test_df, feat_pipe, imp_model)
+        imp_grid = impressions.score_grid(df, feat_pipe, imp_model, model_version)
+
+        # ── Model 3: Performance Classifier ───────────────────────────────────
+        perf_model, perf_train_m, perf_thresholds = performance.train(train_df, feat_pipe)
+        perf_holdout_m = performance.evaluate(
+            test_df, feat_pipe, perf_model, perf_thresholds
+        )
+        perf_labels = performance.score_full(
+            df, feat_pipe, perf_model, perf_thresholds, train_ids, model_version
+        )
+
+        # ── Model 4: Anomaly Detector ─────────────────────────────────────────
+        ano_model, ano_scaler, ano_train_m = anomaly.train(train_df)
+        anomalies = anomaly.score_full(df, ano_model, ano_scaler, model_version)
+        n_anom = int(anomalies["is_anomaly"].sum())
+        log.info(f"[anomaly] flagged {n_anom:,} / {len(anomalies):,} posts")
+
+        # ── Model 5: Trend Forecast ───────────────────────────────────────────
+        trend_forecast = trend.forecast(df, days_ahead=30, model_version=model_version)
+
+        # ── Model 6: Hashtag Performance Scorer ───────────────────────────────
+        hashtag_perf = hashtag.score(conn, model_version=model_version)
+
+        # ── Persist ───────────────────────────────────────────────────────────
+        if dry_run:
+            log.info("Dry run — skipping warehouse writes.")
+            log.info(f"  engagement holdout MAE = {eng_holdout_m['holdout_mae']:.4f}")
+            log.info(f"  impressions holdout linear MAE = {imp_holdout_m['holdout_mae']:,.0f}")
+            log.info(f"  performance holdout F1 = {perf_holdout_m['holdout_f1_macro']:.4f}")
+            return
+
+        # ── Write predictions (upsert keyed on model_version → preserves history)
+        upsert_predictions(
+            conn, "warehouse.ml_engagement_predictions", eng_preds,
+            conflict_cols=("post_id", "model_version"),
+        )
+        conn.commit()
+        upsert_predictions(
+            conn, "warehouse.ml_performance_labels", perf_labels,
+            conflict_cols=("post_id", "model_version"),
+        )
+        conn.commit()
+        upsert_predictions(
+            conn, "warehouse.ml_anomaly_flags", anomalies,
+            conflict_cols=("post_id", "model_version"),
+        )
+        conn.commit()
+        if not hashtag_perf.empty:
+            upsert_predictions(
+                conn, "warehouse.ml_hashtag_performance", hashtag_perf,
+                conflict_cols=("hashtag_id", "model_version"),
+            )
+            conn.commit()
+
+        # Forecast grids have no natural per-row PK → replace each run.
+        truncate_and_insert(conn, "warehouse.ml_impression_forecast", imp_grid)
+        conn.commit()
+        truncate_and_insert(conn, "warehouse.ml_trend_forecast", trend_forecast)
+        conn.commit()
+
+        # ── Per-model run record (holdout metrics for the thesis) ─────────────
+        run_id_eng = _make_run_id()
+        record_model_run(
+            conn, run_id_eng, "engagement", model_version,
+            train_n=len(train_df), holdout_n=len(test_df),
+            holdout_metrics=eng_holdout_m, train_metrics=eng_train_m,
+            params={"model": "Ridge", "alpha": 1.0},
+            notes="Baseline before conformal/LightGBM upgrade",
+        )
+        record_model_run(
+            conn, _make_run_id(), "impressions", model_version,
+            train_n=len(train_df), holdout_n=len(test_df),
+            holdout_metrics=imp_holdout_m, train_metrics=imp_train_m,
+            params={"model": "RandomForestRegressor", "n_estimators": 200},
+            notes="Baseline before LightGBM quantile upgrade",
+        )
+        record_model_run(
+            conn, _make_run_id(), "performance", model_version,
+            train_n=len(train_df), holdout_n=len(test_df),
+            holdout_metrics=perf_holdout_m, train_metrics=perf_train_m,
+            params={"model": "RandomForestClassifier", "n_estimators": 200},
+            notes="Baseline before isotonic calibration",
+        )
+        record_model_run(
+            conn, _make_run_id(), "anomaly", model_version,
+            train_n=len(train_df), holdout_n=0,
+            holdout_metrics={"n_anomalies_total": n_anom},
+            train_metrics=ano_train_m,
+            params={"model": "IsolationForest", "contamination": 0.05},
+            notes="Baseline before residual-based upgrade",
+        )
+        conn.commit()
+
+        log.info("=== ML pipeline complete — model_runs recorded ===")
+
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def main() -> None:
+    """Airflow DAG entry point."""
+    run(dry_run=False)

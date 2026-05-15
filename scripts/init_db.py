@@ -48,6 +48,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from config.settings import LOG_FORMAT, LOG_LEVEL
 from etl.db import get_conn
 from etl.extract_load import STAGING_DDL, STAGING_INDEXES, STAGING_MIGRATIONS
+from etl.ml.ddl import ML_DDL_STATEMENTS, ML_INDEXES, ML_MIGRATIONS
 from etl.transform import (
     MIGRATION_DDL,
     WAREHOUSE_DDL_STATEMENTS,
@@ -87,6 +88,19 @@ def init_warehouse(cur) -> None:
         cur.execute(idx)
 
 
+def init_ml(cur) -> None:
+    """ML output tables (warehouse.ml_*) — used by etl/ml/runner.py."""
+    log.info("[ml] creating ML output tables...")
+    for stmt in ML_DDL_STATEMENTS:
+        cur.execute(stmt.strip())
+    log.info("[ml] running ML migrations...")
+    for stmt in ML_MIGRATIONS:
+        cur.execute(stmt.strip())
+    log.info("[ml] creating ML indexes...")
+    for idx in ML_INDEXES:
+        cur.execute(idx)
+
+
 def run() -> int:
     log.info("=" * 60)
     log.info("Express FM — initialising database schemas")
@@ -96,6 +110,7 @@ def run() -> int:
         cur = conn.cursor()
         init_staging(cur)
         init_warehouse(cur)
+        init_ml(cur)
         cur.close()
         conn.commit()
     except Exception:

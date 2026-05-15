@@ -1,0 +1,151 @@
+"""
+Tests for etl/ml/* — the refactored ML package.
+
+No database is required. Each test builds a tiny in-memory DataFrame that
+matches the warehouse fact schema and exercises one piece of the pipeline.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from etl.ml.features import FeaturePipeline
+from etl.ml.metrics import classification_metrics, regression_metrics
+from etl.ml.splits import time_based_split, time_series_cv_folds
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Helpers
+# ─────────────────────────────────────────────────────────────────────────────
+def _make_df(n: int = 60) -> pd.DataFrame:
+    """Tiny synthetic dataset matching the warehouse fact loader schema."""
+    rng = np.random.default_rng(42)
+    base_date = pd.Timestamp("2026-04-01")
+    return pd.DataFrame({
+        "post_id":          [f"p{i:03d}" for i in range(n)],
+        "platform":         rng.choice(["Facebook", "Instagram", "LinkedIn", "YouTube"], size=n),
+        "program":          rng.choice(["Morning Show", "Tech Talk", "Music Mix"], size=n),
+        "category":         rng.choice(["news", "entertainment"], size=n),
+        "published_date":   [base_date + pd.Timedelta(days=int(i)) for i in range(n)],
+        "year":             2026,
+        "month":            [(base_date + pd.Timedelta(days=int(i))).month for i in range(n)],
+        "week":             [(base_date + pd.Timedelta(days=int(i))).isocalendar().week for i in range(n)],
+        "day_of_week":      [(base_date + pd.Timedelta(days=int(i))).day_name() for i in range(n)],
+        "is_weekend":       [(base_date + pd.Timedelta(days=int(i))).day_of_week >= 5 for i in range(n)],
+        "season":           rng.choice(["Spring", "Summer", "Autumn", "Winter"], size=n),
+        "published_hour":   rng.integers(0, 24, size=n),
+        "impressions":      rng.integers(1000, 50000, size=n),
+        "reach":            rng.integers(500, 30000, size=n),
+        "video_views":      rng.integers(0, 10000, size=n),
+        "watch_time_seconds": rng.integers(0, 100000, size=n),
+        "clicks":           rng.integers(0, 1000, size=n),
+        "likes":            rng.integers(0, 500, size=n),
+        "comments":         rng.integers(0, 100, size=n),
+        "shares":           rng.integers(0, 100, size=n),
+        "saves":            rng.integers(0, 50, size=n),
+        "engagement_total": rng.integers(0, 1000, size=n),
+        "content_language": rng.choice(["fr", "en"], size=n),
+        "engagement_rate":  rng.uniform(0, 0.3, size=n),
+        "ctr":              rng.uniform(0, 0.05, size=n),
+    })
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Tests
+# ─────────────────────────────────────────────────────────────────────────────
+class TestTimeBasedSplit:
+    def test_basic_split(self):
+        df = _make_df(60)
+        train, test = time_based_split(df, holdout_days=15)
+        # The last 15 days should be test, earlier should be train.
+        assert train["published_date"].max() < test["published_date"].min()
+        assert len(train) + len(test) == len(df)
+
+    def test_too_small_raises(self):
+        df = _make_df(15)  # holdout=15d → train would be tiny
+        with pytest.raises(ValueError, match="too small"):
+            time_based_split(df, holdout_days=15)
+
+    def test_empty_raises(self):
+        with pytest.raises(ValueError):
+            time_based_split(pd.DataFrame(), holdout_days=30)
+
+
+class TestTimeSeriesCV:
+    def test_yields_chronological_folds(self):
+        df = _make_df(120).sort_values("published_date").reset_index(drop=True)
+        folds = list(time_series_cv_folds(df, n_splits=4))
+        assert len(folds) >= 1
+        # Each fold's train indices must come strictly before its test indices.
+        for train_idx, test_idx in folds:
+            assert df.loc[train_idx, "published_date"].max() <= df.loc[test_idx, "published_date"].min()
+
+
+class TestFeaturePipeline:
+    def test_fit_transform_consistency(self):
+        """Refit on train, transform on test → encoder must give the same
+        columns for both calls. This is the bug the refactor fixed."""
+        df = _make_df(60)
+        train, test = time_based_split(df, holdout_days=15)
+
+        pipe = FeaturePipeline().fit(train)
+        X_train = pipe.transform(train)
+        X_test = pipe.transform(test)
+
+        assert list(X_train.columns) == list(X_test.columns)
+        assert X_train.shape[1] == X_test.shape[1]
+
+    def test_unknown_category_handled(self):
+        """`handle_unknown='ignore'` should produce all-zero one-hot row
+        for an unseen category, NOT raise."""
+        df = _make_df(60)
+        pipe = FeaturePipeline().fit(df)
+
+        # Insert a row with a brand-new platform that the encoder never saw.
+        new_row = df.iloc[[0]].copy()
+        new_row["platform"] = "MyspaceRevival2026"
+        X = pipe.transform(new_row)
+        # No exception; the one-hot row exists.
+        assert X.shape[0] == 1
+
+    def test_feature_subsets_distinct(self):
+        df = _make_df(60)
+        pipe = FeaturePipeline().fit(df)
+        assert set(pipe.metadata_features).issubset(set(pipe.all_features))
+        # all_features should be a strict superset (it adds volume cols).
+        assert len(pipe.all_features) > len(pipe.metadata_features)
+
+    def test_transform_before_fit_raises(self):
+        pipe = FeaturePipeline()
+        with pytest.raises(RuntimeError, match="fit"):
+            pipe.transform(_make_df(10))
+
+
+class TestMetrics:
+    def test_regression_metrics_keys(self):
+        y_true = np.array([1.0, 2.0, 3.0, 4.0])
+        y_pred = np.array([1.1, 2.1, 2.9, 3.9])
+        m = regression_metrics(y_true, y_pred, prefix="holdout_")
+        assert set(m.keys()) == {"holdout_n", "holdout_mae", "holdout_rmse", "holdout_mape"}
+        assert m["holdout_mae"] == pytest.approx(0.1, abs=1e-6)
+
+    def test_classification_metrics_keys(self):
+        y_true = np.array(["A", "B", "A", "B", "C"])
+        y_pred = np.array(["A", "B", "A", "B", "C"])
+        m = classification_metrics(y_true, y_pred, prefix="holdout_")
+        assert "holdout_f1_macro" in m
+        assert m["holdout_f1_macro"] == pytest.approx(1.0)
+
+    def test_regression_metrics_handles_zero_true(self):
+        """MAPE should not crash on y_true=0."""
+        y_true = np.array([0.0, 1.0, 2.0])
+        y_pred = np.array([0.1, 1.1, 2.1])
+        m = regression_metrics(y_true, y_pred)
+        assert np.isfinite(m["mape"])
