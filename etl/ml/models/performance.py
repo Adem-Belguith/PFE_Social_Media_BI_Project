@@ -1,27 +1,70 @@
 """
-Performance Classifier — LOW / MEDIUM / HIGH labels by engagement percentile.
+Performance Classifier — RF + isotonic-calibrated probabilities (step 9).
 
-Tier thresholds are fit on the training set only (33rd / 66th percentile),
-then applied to both train and holdout — so the holdout F1 is a real test
-score, not a leakage artifact.
+Phase 3a step 9 upgrade.
 
-Refactor faithful to the original RandomForestClassifier baseline.
-Subsequent commits will add isotonic calibration + a reliability diagram so
-the `confidence_score` we write to the warehouse is actually meaningful.
+Why calibration matters
+-----------------------
+RandomForest's `predict_proba` is notoriously poorly calibrated. A 'confidence'
+of 0.80 from a raw RF often corresponds to ~0.60 empirical frequency — the
+model is over-confident on positives and under-confident in the middle. Power
+BI consumers reading `confidence_score` were being misled.
+
+Isotonic regression solves this without touching the labels: train RF on
+actual_train, then learn a monotonic mapping from raw RF proba to empirical
+frequency on a held-back calibration set. The mapping is non-parametric (no
+sigmoid assumption like Platt scaling) and respects class ordering.
+
+We persist BOTH raw and calibrated probabilities so the Power BI dashboard
+can show a "before / after" reliability diagram. The headline screenshot for
+the thesis chapter on probability calibration writes itself.
+
+Tier thresholds (p33, p66) are fit on actual_train only and reused on calib,
+holdout, and full scoring so the label definition is stable.
+
+Output columns added to warehouse.ml_performance_labels:
+    raw_proba         JSONB   { "LOW": ..., "MEDIUM": ..., "HIGH": ... }
+    calibrated_proba  JSONB   isotonic-mapped probabilities (same keys)
+
+`confidence_score` is now the *calibrated* max probability — the number Power
+BI should display next to each label.
+
+Reliability data is written to a separate warehouse.ml_calibration table
+(one row per class × bin × method) for plotting; see etl/ml/runner.py.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 
 import numpy as np
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.frozen import FrozenEstimator
 
 from etl.ml.features import FeaturePipeline
 from etl.ml.metrics import classification_metrics
 
 log = logging.getLogger(__name__)
+
+
+# Class label canonical order (used everywhere we serialise proba dicts).
+LABELS = ["LOW", "MEDIUM", "HIGH"]
+
+# Calibration split fraction — same convention as the engagement model.
+CALIB_FRACTION = 0.25
+
+# Number of bins for reliability diagrams.
+N_BINS = 10
+
+
+def _split_train_calib(train_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Chronological train / calibration split inside train_df."""
+    sorted_df = train_df.sort_values("published_date").reset_index(drop=True)
+    cutoff = int(len(sorted_df) * (1 - CALIB_FRACTION))
+    return sorted_df.iloc[:cutoff].copy(), sorted_df.iloc[cutoff:].copy()
 
 
 def _compute_thresholds(train_df: pd.DataFrame) -> tuple[float, float]:
@@ -31,11 +74,49 @@ def _compute_thresholds(train_df: pd.DataFrame) -> tuple[float, float]:
 
 
 def _label(er: np.ndarray, p33: float, p66: float) -> np.ndarray:
-    # pandas 3 returns a StringArray from .astype(str) which has no .values
-    # attribute — use to_numpy() for forward compatibility.
     return pd.cut(
-        er, bins=[-np.inf, p33, p66, np.inf], labels=["LOW", "MEDIUM", "HIGH"]
+        er, bins=[-np.inf, p33, p66, np.inf], labels=LABELS
     ).astype(str).to_numpy()
+
+
+def _brier_multiclass(y_true_idx: np.ndarray, proba: np.ndarray, n_classes: int) -> float:
+    """Mean squared error of one-hot label vs predicted proba, averaged over classes."""
+    onehot = np.zeros((len(y_true_idx), n_classes), dtype=float)
+    onehot[np.arange(len(y_true_idx)), y_true_idx] = 1.0
+    return float(((proba - onehot) ** 2).sum(axis=1).mean())
+
+
+def _reliability_bins(y_true: np.ndarray, y_proba: np.ndarray, n_bins: int) -> list[dict]:
+    """Per-bin (mean_predicted, empirical_freq, n) for one class one-vs-rest.
+
+    Empty bins are dropped so Power BI doesn't plot phantom (0, 0) points.
+    """
+    bin_edges = np.linspace(0.0, 1.0, n_bins + 1)
+    bin_idx = np.clip(np.digitize(y_proba, bin_edges) - 1, 0, n_bins - 1)
+    rows = []
+    for b in range(n_bins):
+        mask = bin_idx == b
+        n = int(mask.sum())
+        if n == 0:
+            continue
+        rows.append({
+            "bin_index": b,
+            "bin_mean_predicted": float(y_proba[mask].mean()),
+            "bin_empirical_freq": float(y_true[mask].mean()),
+            "bin_n": n,
+        })
+    return rows
+
+
+def _ece(reliability_rows: list[dict]) -> float:
+    """Expected Calibration Error from already-binned reliability rows."""
+    if not reliability_rows:
+        return float("nan")
+    total_n = sum(r["bin_n"] for r in reliability_rows)
+    return sum(
+        (r["bin_n"] / total_n) * abs(r["bin_mean_predicted"] - r["bin_empirical_freq"])
+        for r in reliability_rows
+    )
 
 
 def train(
@@ -44,19 +125,30 @@ def train(
     n_estimators: int = 200,
     max_depth: int = 8,
     min_samples_leaf: int = 5,
-) -> tuple[RandomForestClassifier, dict, tuple[float, float]]:
-    """Fit RF classifier on training set.
+) -> tuple[CalibratedClassifierCV, RandomForestClassifier, dict, tuple[float, float]]:
+    """Fit RF on actual_train, isotonic-calibrate on calib slice.
 
-    Returns (model, train_metrics, thresholds). Thresholds are reused at
-    holdout-evaluation and score-time so the label definition is stable.
+    Returns
+    -------
+    cal_model    : CalibratedClassifierCV — call .predict_proba() for calibrated.
+    raw_rf       : the underlying RandomForestClassifier — for raw_proba.
+    train_metrics: dict including train F1 + sigma indicators.
+    thresholds   : (p33, p66) tier cuts derived from train_df, reused downstream.
     """
+    actual_train, calib = _split_train_calib(train_df)
     p33, p66 = _compute_thresholds(train_df)
-    log.info(f"[performance] tier thresholds (train) p33={p33:.4f} p66={p66:.4f}")
+    log.info(
+        f"[performance] actual_train={len(actual_train)}, calib={len(calib)}, "
+        f"tier thresholds p33={p33:.4f} p66={p66:.4f}"
+    )
 
-    X = feat_pipe.transform(train_df)[feat_pipe.all_features].values
-    y = _label(train_df["engagement_rate"].values, p33, p66)
+    X_at = feat_pipe.transform(actual_train)[feat_pipe.all_features].values
+    y_at = _label(actual_train["engagement_rate"].to_numpy(), p33, p66)
 
-    model = RandomForestClassifier(
+    X_cal = feat_pipe.transform(calib)[feat_pipe.all_features].values
+    y_cal = _label(calib["engagement_rate"].to_numpy(), p33, p66)
+
+    raw_rf = RandomForestClassifier(
         n_estimators=n_estimators,
         max_depth=max_depth,
         min_samples_leaf=min_samples_leaf,
@@ -64,52 +156,122 @@ def train(
         n_jobs=-1,
         random_state=42,
     )
-    model.fit(X, y)
+    raw_rf.fit(X_at, y_at)
 
-    train_metrics = classification_metrics(y, model.predict(X), prefix="train_")
+    # Wrap with prefit calibration on the held-back calib slice. method='isotonic'
+    # is non-parametric and respects monotonicity — what we want for tabular RF.
+    # sklearn 1.6+ replaced cv='prefit' with FrozenEstimator: we freeze the
+    # already-fitted RF so CalibratedClassifierCV doesn't try to refit it.
+    cal_model = CalibratedClassifierCV(
+        estimator=FrozenEstimator(raw_rf), method="isotonic"
+    )
+    cal_model.fit(X_cal, y_cal)
+
+    # Sanity train metrics on actual_train (not calib) using calibrated proba.
+    y_at_pred = cal_model.predict(X_at)
+    train_metrics = classification_metrics(y_at, y_at_pred, prefix="train_")
     train_metrics["thresholds_p33"] = p33
     train_metrics["thresholds_p66"] = p66
+    train_metrics["calib_n"] = len(calib)
     log.info(f"[performance] train F1-macro={train_metrics['train_f1_macro']:.4f}")
-    return model, train_metrics, (p33, p66)
+
+    return cal_model, raw_rf, train_metrics, (p33, p66)
 
 
 def evaluate(
     test_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
-    model: RandomForestClassifier,
+    cal_model: CalibratedClassifierCV,
+    raw_rf: RandomForestClassifier,
     thresholds: tuple[float, float],
-) -> dict:
+) -> tuple[dict, list[dict]]:
+    """Holdout F1 + Brier + ECE for both raw and calibrated.
+
+    Also returns per-class per-bin reliability data for Power BI (one row per
+    (class, method, bin)); persisted by the runner into warehouse.ml_calibration.
+    """
     p33, p66 = thresholds
     X = feat_pipe.transform(test_df)[feat_pipe.all_features].values
-    y_true = _label(test_df["engagement_rate"].values, p33, p66)
-    y_pred = model.predict(X)
+    y_true = _label(test_df["engagement_rate"].to_numpy(), p33, p66)
 
-    metrics = classification_metrics(y_true, y_pred, prefix="holdout_")
-    log.info(
-        f"[performance] HOLDOUT F1-macro={metrics['holdout_f1_macro']:.4f} "
-        f"(n={metrics['holdout_n']})"
+    raw_proba = raw_rf.predict_proba(X)
+    cal_proba = cal_model.predict_proba(X)
+    y_pred_cal = cal_model.predict(X)
+
+    metrics = classification_metrics(y_true, y_pred_cal, prefix="holdout_")
+
+    # Map class label → index in proba arrays. CalibratedClassifierCV preserves
+    # the order from the underlying RF; both should agree.
+    rf_classes = list(raw_rf.classes_)
+    cal_classes = list(cal_model.classes_)
+    assert rf_classes == cal_classes, "class order mismatch between raw and calibrated"
+
+    y_true_idx = np.array([rf_classes.index(c) for c in y_true])
+
+    metrics["holdout_brier_raw"] = _brier_multiclass(y_true_idx, raw_proba, len(rf_classes))
+    metrics["holdout_brier_calibrated"] = _brier_multiclass(
+        y_true_idx, cal_proba, len(cal_classes)
     )
-    return metrics
+
+    reliability_rows: list[dict] = []
+    ece_raw = []
+    ece_cal = []
+    for cls_idx, cls in enumerate(rf_classes):
+        y_bin = (y_true == cls).astype(int)
+        for method, proba in [("raw", raw_proba), ("isotonic", cal_proba)]:
+            bins = _reliability_bins(y_bin, proba[:, cls_idx], N_BINS)
+            ece = _ece(bins)
+            if method == "raw":
+                ece_raw.append(ece)
+            else:
+                ece_cal.append(ece)
+            for b in bins:
+                reliability_rows.append({
+                    "class_label": cls,
+                    "method": method,
+                    **b,
+                })
+
+    metrics["holdout_ece_raw_mean"] = float(np.nanmean(ece_raw))
+    metrics["holdout_ece_calibrated_mean"] = float(np.nanmean(ece_cal))
+
+    log.info(
+        f"[performance] HOLDOUT F1={metrics['holdout_f1_macro']:.4f}  "
+        f"Brier raw={metrics['holdout_brier_raw']:.4f} "
+        f"cal={metrics['holdout_brier_calibrated']:.4f}  "
+        f"ECE raw={metrics['holdout_ece_raw_mean']:.4f} "
+        f"cal={metrics['holdout_ece_calibrated_mean']:.4f}  (n={metrics['holdout_n']})"
+    )
+    return metrics, reliability_rows
 
 
 def score_full(
     full_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
-    model: RandomForestClassifier,
+    cal_model: CalibratedClassifierCV,
+    raw_rf: RandomForestClassifier,
     thresholds: tuple[float, float],
     train_post_ids: set,
     model_version: str,
 ) -> pd.DataFrame:
-    """Score every post; return DataFrame matching ml_performance_labels schema."""
+    """Score every post; emit calibrated label + both raw and calibrated proba."""
     X = feat_pipe.transform(full_df)[feat_pipe.all_features].values
-    proba = model.predict_proba(X)
-    labels = model.predict(X)
-    confidence = proba.max(axis=1)
+    cal_proba = cal_model.predict_proba(X)
+    raw_proba = raw_rf.predict_proba(X)
+    labels = cal_model.predict(X)
+    confidence = cal_proba.max(axis=1)
+
+    cls_order = list(cal_model.classes_)
+
+    def _proba_to_json(row: np.ndarray) -> str:
+        return json.dumps({cls_order[i]: float(row[i]) for i in range(len(cls_order))})
 
     out = full_df[["post_id", "platform", "program", "published_date",
                    "impressions", "engagement_total"]].copy()
     out["performance_label"] = labels
     out["confidence_score"] = confidence
+    out["raw_proba"] = [_proba_to_json(r) for r in raw_proba]
+    out["calibrated_proba"] = [_proba_to_json(r) for r in cal_proba]
     out["split"] = out["post_id"].apply(
         lambda pid: "train" if pid in train_post_ids else "holdout"
     )

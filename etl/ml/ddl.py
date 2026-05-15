@@ -56,7 +56,9 @@ ML_DDL_STATEMENTS = [
         impressions             BIGINT,
         engagement_total        BIGINT,
         performance_label       TEXT,
-        confidence_score        DOUBLE PRECISION,
+        confidence_score        DOUBLE PRECISION,  -- calibrated max-proba (step 9)
+        raw_proba               JSONB,             -- raw RF proba {LOW, MEDIUM, HIGH}
+        calibrated_proba        JSONB,             -- isotonic-calibrated proba
         split                   TEXT,
         model_version           TEXT,
         scored_at               TIMESTAMPTZ DEFAULT NOW(),
@@ -134,6 +136,26 @@ ML_DDL_STATEMENTS = [
         notes               TEXT
     )
     """,
+    # ── Reliability diagram data (step 9) ────────────────────────────────────
+    # One row per (model, version, class, bin, method). Power BI plots
+    # bin_mean_predicted on X, bin_empirical_freq on Y; perfect calibration
+    # is the y=x diagonal. method='raw' vs 'isotonic' lets the dashboard
+    # show before/after side by side — the headline screenshot for the
+    # thesis chapter on probability calibration.
+    """
+    CREATE TABLE IF NOT EXISTS warehouse.ml_calibration (
+        model_name           TEXT NOT NULL,
+        model_version        TEXT NOT NULL,
+        class_label          TEXT NOT NULL,  -- e.g. 'HIGH', 'MEDIUM', 'LOW'
+        method               TEXT NOT NULL,  -- 'raw' or 'isotonic'
+        bin_index            INTEGER NOT NULL,
+        bin_mean_predicted   DOUBLE PRECISION,
+        bin_empirical_freq   DOUBLE PRECISION,
+        bin_n                INTEGER,
+        scored_at            TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (model_name, model_version, class_label, method, bin_index)
+    )
+    """,
 ]
 
 
@@ -202,6 +224,11 @@ ML_MIGRATIONS: list[str] = [
                   "ADD COLUMN IF NOT EXISTS split TEXT;",
         pk_cols="post_id, model_version",
     ),
+    # ── ml_performance_labels: calibrated probabilities (step 9) ─────────────
+    "ALTER TABLE warehouse.ml_performance_labels "
+    "ADD COLUMN IF NOT EXISTS raw_proba JSONB",
+    "ALTER TABLE warehouse.ml_performance_labels "
+    "ADD COLUMN IF NOT EXISTS calibrated_proba JSONB",
     # ── ml_anomaly_flags: composite PK only (no new columns yet) ─────────────
     _MIGRATION_COMPOSITE_PK_TEMPLATE.format(
         table="ml_anomaly_flags",
@@ -235,4 +262,5 @@ ML_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_ml_anom_date        ON warehouse.ml_anomaly_flags(published_date)",
     "CREATE INDEX IF NOT EXISTS idx_ml_trend_fcdate     ON warehouse.ml_trend_forecast(forecast_date)",
     "CREATE INDEX IF NOT EXISTS idx_ml_runs_model       ON warehouse.ml_model_runs(model_name, trained_at)",
+    "CREATE INDEX IF NOT EXISTS idx_ml_calib_model      ON warehouse.ml_calibration(model_name, model_version)",
 ]

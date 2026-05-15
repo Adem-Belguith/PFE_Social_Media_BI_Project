@@ -19,6 +19,7 @@ import pytest
 from etl.ml.features import FeaturePipeline
 from etl.ml.metrics import classification_metrics, regression_metrics
 from etl.ml.models.anomaly import _categorise
+from etl.ml.models.performance import _brier_multiclass, _ece, _reliability_bins
 from etl.ml.splits import time_based_split, time_series_cv_folds
 
 
@@ -179,3 +180,54 @@ class TestAnomalyCategoriser:
         z = np.array([0.0, 3.0, -3.0, 10.0])
         cat = _categorise(z)
         assert list(cat) == ["NORMAL", "VIRAL", "UNDERPERFORMED", "DATA_QUALITY"]
+
+
+class TestCalibrationHelpers:
+    """Phase 3a step 9: Brier + ECE + reliability bins."""
+
+    def test_brier_perfect_classifier(self):
+        """Predicted = one-hot of true → Brier should be 0."""
+        y_true_idx = np.array([0, 1, 2, 0])
+        proba = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 0, 0]], dtype=float)
+        assert _brier_multiclass(y_true_idx, proba, 3) == pytest.approx(0.0)
+
+    def test_brier_uniform_prior(self):
+        """Predicted = 1/3 each → Brier per row = (1-1/3)² + 2·(1/3)² = 2/3."""
+        y_true_idx = np.array([0, 1, 2, 1])
+        proba = np.full((4, 3), 1 / 3)
+        # per-row brier = (2/3)² + 2·(1/3)² = 4/9 + 2/9 = 6/9 = 2/3
+        assert _brier_multiclass(y_true_idx, proba, 3) == pytest.approx(2 / 3)
+
+    def test_reliability_bins_perfect_calibration(self):
+        """Predicted probability exactly matches empirical frequency in each bin."""
+        rng = np.random.default_rng(0)
+        # Two bins: 100 samples at p=0.2 with 20% positive, 100 samples at p=0.8 with 80% positive
+        y_proba = np.concatenate([np.full(100, 0.2), np.full(100, 0.8)])
+        y_true = np.concatenate([
+            (rng.random(100) < 0.2).astype(int),
+            (rng.random(100) < 0.8).astype(int),
+        ])
+        rows = _reliability_bins(y_true, y_proba, n_bins=10)
+        # Should produce 2 non-empty bins; both close to diagonal.
+        assert len(rows) == 2
+        for r in rows:
+            assert abs(r["bin_mean_predicted"] - r["bin_empirical_freq"]) < 0.1
+
+    def test_ece_empty_returns_nan(self):
+        result = _ece([])
+        assert np.isnan(result)
+
+    def test_ece_perfectly_calibrated(self):
+        rows = [
+            {"bin_mean_predicted": 0.2, "bin_empirical_freq": 0.2, "bin_n": 100},
+            {"bin_mean_predicted": 0.8, "bin_empirical_freq": 0.8, "bin_n": 100},
+        ]
+        assert _ece(rows) == pytest.approx(0.0)
+
+    def test_ece_constant_gap(self):
+        """Every bin off by 0.1 → ECE should equal 0.1."""
+        rows = [
+            {"bin_mean_predicted": 0.3, "bin_empirical_freq": 0.2, "bin_n": 50},
+            {"bin_mean_predicted": 0.9, "bin_empirical_freq": 0.8, "bin_n": 50},
+        ]
+        assert _ece(rows) == pytest.approx(0.1)

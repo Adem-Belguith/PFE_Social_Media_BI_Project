@@ -25,7 +25,12 @@ from etl.ml.data import load_fact_data
 from etl.ml.features import FeaturePipeline
 from etl.ml.models import anomaly, engagement, hashtag, impressions, performance, trend
 from etl.ml.splits import time_based_split
-from etl.ml.writers import record_model_run, truncate_and_insert, upsert_predictions
+from etl.ml.writers import (
+    record_model_run,
+    truncate_and_insert,
+    upsert_calibration_rows,
+    upsert_predictions,
+)
 
 log = logging.getLogger(__name__)
 
@@ -76,13 +81,15 @@ def run(dry_run: bool = False) -> None:
         imp_holdout_m = impressions.evaluate(test_df, feat_pipe, imp_model)
         imp_grid = impressions.score_grid(df, feat_pipe, imp_model, model_version)
 
-        # ── Model 3: Performance Classifier ───────────────────────────────────
-        perf_model, perf_train_m, perf_thresholds = performance.train(train_df, feat_pipe)
-        perf_holdout_m = performance.evaluate(
-            test_df, feat_pipe, perf_model, perf_thresholds
+        # ── Model 3: Performance Classifier (RF + isotonic calibration) ──────
+        perf_cal, perf_raw_rf, perf_train_m, perf_thresholds = performance.train(
+            train_df, feat_pipe
+        )
+        perf_holdout_m, perf_reliability = performance.evaluate(
+            test_df, feat_pipe, perf_cal, perf_raw_rf, perf_thresholds
         )
         perf_labels = performance.score_full(
-            df, feat_pipe, perf_model, perf_thresholds, train_ids, model_version
+            df, feat_pipe, perf_cal, perf_raw_rf, perf_thresholds, train_ids, model_version
         )
 
         # ── Model 4: Anomaly Detector (residual-based, contextual) ────────────
@@ -163,12 +170,21 @@ def run(dry_run: bool = False) -> None:
             params={"model": "RandomForestRegressor", "n_estimators": 200},
             notes="Baseline before LightGBM quantile upgrade",
         )
+        upsert_calibration_rows(
+            conn, "performance", model_version, perf_reliability
+        )
+        conn.commit()
         record_model_run(
             conn, _make_run_id(), "performance", model_version,
             train_n=len(train_df), holdout_n=len(test_df),
             holdout_metrics=perf_holdout_m, train_metrics=perf_train_m,
-            params={"model": "RandomForestClassifier", "n_estimators": 200},
-            notes="Baseline before isotonic calibration",
+            params={
+                "model": "RF+IsotonicCalibration",
+                "n_estimators": 200,
+                "calibration_method": "isotonic",
+                "calibration_cv": "prefit",
+            },
+            notes="Phase 3a step 9 — isotonic calibration + reliability diagram.",
         )
         record_model_run(
             conn, _make_run_id(), "anomaly", model_version,
