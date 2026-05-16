@@ -22,6 +22,7 @@ from etl.ml.graph_features import compute_features
 from etl.ml.metrics import classification_metrics, regression_metrics
 from etl.ml.models.anomaly import _categorise
 from etl.ml.models.performance import _brier_multiclass, _ece, _reliability_bins
+from etl.ml.nlp_features import compute_text_stats, text_hash
 from etl.ml.splits import time_based_split, time_series_cv_folds
 
 
@@ -302,3 +303,65 @@ class TestGraphFeatures:
         # Schema still present
         for col in ["hashtag", "pagerank", "community_id"]:
             assert col in df.columns
+
+
+class TestNlpHelpers:
+    """Phase 3a step 8: pure-Python NLP helpers (no model loading)."""
+
+    def test_text_hash_deterministic(self):
+        assert text_hash("hello", "world") == text_hash("hello", "world")
+
+    def test_text_hash_changes_with_title(self):
+        h1 = text_hash("title-a", "same description")
+        h2 = text_hash("title-b", "same description")
+        assert h1 != h2
+
+    def test_text_hash_changes_with_description(self):
+        h1 = text_hash("same title", "desc-a")
+        h2 = text_hash("same title", "desc-b")
+        assert h1 != h2
+
+    def test_text_hash_separator_collision_protection(self):
+        """('foo', 'bar') must not hash like ('foobar', '') — the separator
+        '|' between title and description protects against this."""
+        assert text_hash("foo", "bar") != text_hash("foobar", "")
+        assert text_hash("foo", "bar") != text_hash("", "foobar")
+
+    def test_text_hash_handles_none(self):
+        # Should not raise.
+        h = text_hash(None, None)
+        assert isinstance(h, str)
+        assert len(h) == 32  # md5 hex digest
+
+    def test_text_stats_counts(self):
+        stats = compute_text_stats(
+            "Big news for #tunisia!",
+            "Visit https://expressfm.tn for MORE INFO. Are you ready?"
+        )
+        assert stats["text_length"] > 0
+        assert stats["n_hashtags_in_text"] == 1
+        assert stats["has_question"] is True
+        assert stats["has_exclamation"] is True
+        assert stats["has_url"] is True
+        # "MORE INFO" -> 2 uppercase runs of >= 3 chars
+        assert stats["n_uppercase_runs"] >= 1
+
+    def test_text_stats_no_punctuation(self):
+        stats = compute_text_stats("plain text", "no special markers")
+        assert stats["has_question"] is False
+        assert stats["has_exclamation"] is False
+        assert stats["has_url"] is False
+        assert stats["n_hashtags_in_text"] == 0
+
+    def test_text_stats_handles_none_inputs(self):
+        stats = compute_text_stats(None, None)
+        assert stats["text_length"] == 1  # the single space joining the two
+        assert stats["n_hashtags_in_text"] == 0
+        assert stats["has_url"] is False
+
+    def test_text_stats_multiple_hashtags(self):
+        stats = compute_text_stats(
+            "Live now: #breaking #news #tunisie #expressfm",
+            "Tune in!"
+        )
+        assert stats["n_hashtags_in_text"] == 4

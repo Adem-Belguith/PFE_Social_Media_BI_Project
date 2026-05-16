@@ -143,6 +143,34 @@ ML_DDL_STATEMENTS = [
         notes               TEXT
     )
     """,
+    # ── NLP features per post (step 8) ───────────────────────────────────────
+    # One row per post_id holding multilingual sentiment + a 384-dim sentence
+    # embedding (JSONB array) + cheap text stats. text_hash drives the cache:
+    # if a post's title/description changes, recompute. Lives in staging.* —
+    # the silver-layer convention — because it's per-post derived from the
+    # cleaned text, not aggregated/projected to the star schema.
+    """
+    CREATE TABLE IF NOT EXISTS staging.post_nlp_features (
+        post_id              TEXT PRIMARY KEY,
+        text_hash            TEXT NOT NULL,           -- md5(title || '|' || description)
+        -- Cheap text stats
+        text_length          INTEGER,
+        n_hashtags_in_text   INTEGER,
+        n_emojis             INTEGER,
+        n_uppercase_runs     INTEGER,                 -- count of [A-Z]{3,} matches
+        has_question         BOOLEAN,
+        has_exclamation      BOOLEAN,
+        has_url              BOOLEAN,
+        -- Multilingual sentiment (cardiffnlp/twitter-xlm-roberta-base-sentiment)
+        sentiment_label      TEXT,                    -- NEGATIVE / NEUTRAL / POSITIVE
+        sentiment_score      DOUBLE PRECISION,        -- signed: -1=NEG, 0=NEU, +1=POS
+        sentiment_confidence DOUBLE PRECISION,        -- top softmax proba
+        -- Multilingual sentence embedding (paraphrase-multilingual-MiniLM-L12-v2, 384-dim)
+        embedding            JSONB,                   -- array of 384 floats
+        nlp_model_version    TEXT NOT NULL,
+        computed_at          TIMESTAMPTZ DEFAULT NOW()
+    )
+    """,
     # ── Reliability diagram data (step 9) ────────────────────────────────────
     # One row per (model, version, class, bin, method). Power BI plots
     # bin_mean_predicted on X, bin_empirical_freq on Y; perfect calibration
@@ -284,4 +312,6 @@ ML_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_ml_trend_fcdate     ON warehouse.ml_trend_forecast(forecast_date)",
     "CREATE INDEX IF NOT EXISTS idx_ml_runs_model       ON warehouse.ml_model_runs(model_name, trained_at)",
     "CREATE INDEX IF NOT EXISTS idx_ml_calib_model      ON warehouse.ml_calibration(model_name, model_version)",
+    "CREATE INDEX IF NOT EXISTS idx_nlp_features_hash   ON staging.post_nlp_features(text_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_nlp_features_model  ON staging.post_nlp_features(nlp_model_version)",
 ]
