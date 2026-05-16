@@ -21,6 +21,7 @@ import uuid
 from datetime import UTC, datetime
 
 from etl.db import get_conn
+from etl.ml import backtest
 from etl.ml import nlp_features as nlp
 from etl.ml.data import load_fact_data
 from etl.ml.features import FeaturePipeline
@@ -29,6 +30,8 @@ from etl.ml.splits import time_based_split
 from etl.ml.writers import (
     record_model_run,
     truncate_and_insert,
+    upsert_backtest_posts,
+    upsert_backtest_summary,
     upsert_calibration_rows,
     upsert_predictions,
 )
@@ -176,6 +179,26 @@ def run(dry_run: bool = False) -> None:
             },
             notes="Phase 3a step 4 — LightGBM + Split-Conformal Prediction.",
         )
+
+        # ── Counterfactual backtest (step 11) ─────────────────────────────────
+        # Reuses the engagement model + held-out test_df to ask: "what slot
+        # would have maximised predicted ER, and what did similar historical
+        # posts at that slot actually achieve?" — the analysis chapter that
+        # justifies the whole project.
+        backtest_summary, backtest_rows = backtest.compute_backtest(
+            train_df=train_df,
+            test_df=test_df,
+            feat_pipe=feat_pipe,
+            eng_model=eng_model,
+            model_version=model_version,
+            run_id=run_id_eng,
+        )
+        if backtest_summary:
+            upsert_backtest_summary(
+                conn, backtest.summary_to_row_tuple(backtest_summary)
+            )
+            upsert_backtest_posts(conn, backtest_rows)
+            conn.commit()
         record_model_run(
             conn, _make_run_id(), "impressions", model_version,
             train_n=len(train_df), holdout_n=len(test_df),

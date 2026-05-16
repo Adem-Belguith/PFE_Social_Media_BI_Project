@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from etl.ml.backtest import _bootstrap_ci, _find_matched_cohort_er
 from etl.ml.features import FeaturePipeline
 from etl.ml.graph_features import compute_features
 from etl.ml.holidays import tunisian_holidays
@@ -411,3 +412,80 @@ class TestTunisianHolidays:
         df = tunisian_holidays(2024, 2028)
         ds_list = df["ds"].tolist()
         assert ds_list == sorted(ds_list)
+
+
+class TestBacktestHelpers:
+    """Phase 3a step 11: bootstrap CI + matched cohort lookup."""
+
+    def test_bootstrap_zero_lift_centered(self):
+        """If all observed lifts are 0, median should be 0 and CI tight."""
+        median, lo, hi = _bootstrap_ci(np.zeros(100))
+        assert median == 0.0
+        assert lo == 0.0
+        assert hi == 0.0
+
+    def test_bootstrap_constant_positive(self):
+        median, lo, hi = _bootstrap_ci(np.full(50, 2.5))
+        assert median == pytest.approx(2.5)
+        assert lo == pytest.approx(2.5)
+        assert hi == pytest.approx(2.5)
+
+    def test_bootstrap_recovers_true_median(self):
+        """Bootstrap of N(loc=1.0, scale=0.5) samples should bracket 1.0."""
+        rng = np.random.default_rng(0)
+        sample = rng.normal(loc=1.0, scale=0.5, size=200)
+        median, lo, hi = _bootstrap_ci(sample, n_bootstraps=500, rng=rng)
+        assert lo < median < hi
+        # The CI should not be wildly off from the true median.
+        assert abs(median - 1.0) < 0.2
+        assert lo < 1.0 < hi
+
+    def test_bootstrap_empty(self):
+        median, lo, hi = _bootstrap_ci(np.array([]))
+        assert np.isnan(median)
+        assert np.isnan(lo)
+        assert np.isnan(hi)
+
+    def test_matched_cohort_finds_exact(self):
+        train = pd.DataFrame({
+            "platform":      ["Instagram"] * 5,
+            "program":       ["Tech Pulse"] * 5,
+            "day_of_week":   ["Friday"] * 5,
+            "published_hour": [17, 18, 18, 19, 20],   # hour=20 is OUTSIDE ±1 of 18
+            "engagement_rate": [0.04, 0.05, 0.06, 0.07, 0.99],
+        })
+        median, n = _find_matched_cohort_er(
+            train, "Instagram", "Tech Pulse", "Friday", 18
+        )
+        # 4 rows in cohort (hours 17/18/18/19); hour=20 excluded.
+        # Sorted ERs: [0.04, 0.05, 0.06, 0.07] -> median = 0.055
+        assert n == 4
+        assert median == pytest.approx(0.055)
+
+    def test_matched_cohort_filters_out_other_platform(self):
+        train = pd.DataFrame({
+            "platform":      ["Instagram", "LinkedIn", "Instagram"],
+            "program":       ["Tech Pulse"] * 3,
+            "day_of_week":   ["Friday"] * 3,
+            "published_hour": [18, 18, 18],
+            "engagement_rate": [0.05, 0.99, 0.07],
+        })
+        median, n = _find_matched_cohort_er(
+            train, "Instagram", "Tech Pulse", "Friday", 18
+        )
+        assert n == 2
+        assert median == pytest.approx(0.06)  # median of [0.05, 0.07]
+
+    def test_matched_cohort_no_match_returns_nan(self):
+        train = pd.DataFrame({
+            "platform":      ["Facebook"],
+            "program":       ["Morning Show"],
+            "day_of_week":   ["Monday"],
+            "published_hour": [9],
+            "engagement_rate": [0.05],
+        })
+        median, n = _find_matched_cohort_er(
+            train, "Instagram", "Tech Pulse", "Friday", 18
+        )
+        assert n == 0
+        assert np.isnan(median)
