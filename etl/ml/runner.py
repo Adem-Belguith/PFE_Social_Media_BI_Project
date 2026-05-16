@@ -21,7 +21,7 @@ import uuid
 from datetime import UTC, datetime
 
 from etl.db import get_conn
-from etl.ml import backtest, bakeoff, mlflow_setup
+from etl.ml import backtest, bakeoff, feature_store, mlflow_setup
 from etl.ml import nlp_features as nlp
 from etl.ml.data import load_fact_data
 from etl.ml.features import FeaturePipeline
@@ -91,6 +91,25 @@ def run(dry_run: bool = False) -> None:
 
         # ── Feature pipeline fit ONCE on training data ────────────────────────
         feat_pipe = FeaturePipeline().fit(train_df)
+
+        # ── Feature store snapshot (Phase 3b.4) ───────────────────────────────
+        # Persist every input feature for every post under this run's
+        # model_version. Drives both reproducibility (re-train on the
+        # exact historical features) and drift detection (etl/ml/drift.py
+        # reads from this table). Best-effort: a feature_store failure
+        # logs a warning but doesn't kill the ML pipeline.
+        if not dry_run:
+            try:
+                transformed_full = feat_pipe.transform(df)
+                feature_store.persist_features(
+                    conn,
+                    raw_df=df,
+                    transformed_df=transformed_full,
+                    feature_set_version=model_version,
+                )
+            except Exception as e:
+                log.warning(f"[feature_store] persist failed — drift check will skip: {e}")
+                conn.rollback()
 
         # ── Active algorithm choices (from bake-off, if any) ──────────────────
         # When `python -m etl.ml.bakeoff --auto-promote-winner` has run,

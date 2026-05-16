@@ -43,10 +43,18 @@ pytest tests\test_data_quality.py::TestFullPipeline::test_near_dup_resolved -v
 .\deploy.ps1                        # first-time init + start
 docker compose up -d                # subsequent starts
 docker compose down                 # stop (keeps data)
-docker compose down -v              # full reset (deletes Airflow metadata DB)
-# UI: http://localhost:8080  (admin / admin)
+docker compose down -v              # full reset (deletes Airflow metadata DB + MLflow store)
+# UI:      http://localhost:8080  (admin / admin)
 # pgAdmin: http://localhost:5050  (admin@example.com / admin)
+# MLflow:  http://localhost:5000  (no auth — Phase 3b tracking + registry)
 # Warehouse DB host-side: localhost:5433 (mapped from container 5432)
+
+# Multi-algorithm bake-off (Phase 3b — selects the best algorithm per model
+# from a candidate list using a multi-criteria rule chain). Re-run any time
+# from the host; writes config/active_algorithm.yaml on success.
+python -m etl.ml.bakeoff --model all --auto-promote-winner
+python -m etl.ml.bakeoff --model engagement   # one model only
+python -m etl.ml.bakeoff --no-mlflow          # skip MLflow logging
 ```
 
 Note: the README mentions `--step` and `--dry-run` flags on `run_pipeline.py` that do **not** exist in the current code — only `--with-ml` is implemented. Use `python -m etl.<module>` to run a single stage.
@@ -101,11 +109,19 @@ etl/ml/
 ├── graph_features.py   — hashtag co-occurrence graph + PageRank + betweenness + Louvain (step 7)
 ├── holidays.py         — Tunisian holiday calendar (Ramadan + civil) for Prophet (step 6)
 ├── backtest.py         — counterfactual recommendation backtest (step 11)
+├── mlflow_setup.py     — Phase 3b: tracking URI bootstrap + promote_if_better helper
+├── bakeoff.py          — Phase 3b: multi-algorithm bake-off engine + multi-criteria selector
+├── bakeoff_specs.py    — Phase 3b: ENGAGEMENT/PERFORMANCE/IMPRESSIONS_BAKEOFF candidate lists
+├── feature_store.py    — Phase 3b.4: persist_features → warehouse.features_post (wide schema)
+├── drift.py            — Phase 3b.4: PSI + KS + chi-square drift detection vs fixed baseline
 ├── runner.py           — orchestrator: nlp → load → split → train → evaluate → score → write
 └── models/
-    ├── engagement.py   — LightGBM (regression_l1) + MAPIE SplitConformalRegressor + SHAP
-    ├── impressions.py  — RandomForestRegressor on metadata only (no volume leakage)
-    ├── performance.py  — RandomForestClassifier + isotonic calibration (FrozenEstimator)
+    ├── engagement.py   — _make_estimator(algorithm) factory: lightgbm | xgboost | gbr | ridge
+                          + MAPIE SplitConformalRegressor + SHAP
+    ├── impressions.py  — _make_estimator(algorithm) factory: random_forest | lightgbm | histgb
+                          on metadata only (no volume leakage)
+    ├── performance.py  — _make_estimator(algorithm) factory: random_forest | xgboost | logreg
+                          + isotonic calibration (FrozenEstimator)
     ├── anomaly.py      — Residual-based: predict expected engagement → flag by z-score
     ├── trend.py        — **Prophet** per (platform, program) with Tunisian holidays + 80% bands
     └── hashtag.py      — Rule-based aggregate + graph features (PageRank/betweenness/Louvain)
@@ -129,9 +145,9 @@ etl/ml/
 
 **Append-with-version writes (not TRUNCATE):** the warehouse `ml_*` tables use composite `(post_id, model_version)` PKs and `INSERT … ON CONFLICT DO UPDATE` ([writers.py:upsert_predictions](etl/ml/writers.py)). Older `model_version`s accumulate as new generations — backtesting "what did last week's model predict for this post?" is possible without re-running training. Forecast grids (no natural per-row PK) still use `TRUNCATE+INSERT`.
 
-**`warehouse.ml_model_runs`** — one row per (model, model_version) with `train_metrics` + `holdout_metrics` + `params` + `notes` as JSONB. This is the per-run audit trail Power BI plots for model-card dashboards; MLflow will subsume this in a later phase.
+**`warehouse.ml_model_runs`** — one row per (model, model_version) with `train_metrics` + `holdout_metrics` + `params` + `notes` as JSONB. This is the per-run audit trail Power BI plots for model-card dashboards. As of Phase 3b, the same data is ALSO logged to MLflow — but `ml_model_runs` is kept as the source of truth for Power BI so the dashboard doesn't depend on the MLflow service being reachable.
 
-**Schema-relevant columns added in Phase 3a (when changing, update both [etl/ml/ddl.py](etl/ml/ddl.py) and the DAG's `ASSERTIONS` list):**
+**Schema-relevant columns added in Phase 3a (when changing, update both [etl/ml/ddl.py](etl/ml/ddl.py) and the assertion lists in [etl/quality_gate.py](etl/quality_gate.py)):**
 - `ml_engagement_predictions`: `predicted_lower`, `predicted_upper`, `conformal_alpha`, `shap_top_features` (JSONB), `split`
 - `ml_performance_labels`: `raw_proba` (JSONB), `calibrated_proba` (JSONB), `split` — `confidence_score` is now the **calibrated** max-proba
 - `ml_anomaly_flags`: `actual_engagement`, `expected_engagement`, `residual`, `residual_zscore`, `anomaly_category` (NORMAL/VIRAL/UNDERPERFORMED/DATA_QUALITY)
@@ -143,6 +159,8 @@ etl/ml/
 - `warehouse.ml_model_runs` — per-(model, model_version) audit row with train/holdout metrics + params JSONB
 - `warehouse.ml_backtest_summary` — counterfactual lift result + 95% bootstrap CI per run_id
 - `warehouse.ml_backtest_posts` — per-holdout-post recommended vs actual slot + lift_pp + cohort size
+- `warehouse.features_post` (Phase 3b.4) — wide-schema feature snapshot per (post_id, feature_set_version). Source for both reproducibility and drift detection. Raw categorical strings + numeric/PCA columns.
+- `warehouse.ml_drift_log` (Phase 3b.4) — per-(drift_run_id, feature_name) drift metrics. PSI + KS for numerics, chi-square + new_categories detection for categoricals. Severity bands `stable`/`minor`/`significant`.
 
 **New staging table:**
 - `staging.post_nlp_features` — multilingual sentiment + 384-dim embedding (JSONB) + text stats. text_hash drives cache invalidation (re-infer only when post text changes). Lives in staging because it's per-post derived from cleaned text.
@@ -158,11 +176,63 @@ For each holdout post, the engagement model scans 168 candidate (day × hour) sl
 
 Requires ≥50 fact rows — fewer rows is an early-return, not a failure.
 
+**Bake-off + algorithm selection (Phase 3b — [etl/ml/bakeoff.py](etl/ml/bakeoff.py)):**
+Each supervised model (`engagement`, `performance`, `impressions`) has a `_make_estimator(algorithm, ...)` factory that dispatches to one of several candidate algorithms. The bake-off engine trains every candidate × N repeats (default 5), evaluates on the same time-based holdout, logs every fit to MLflow, then applies a **multi-criteria rule chain** to pick a winner:
+1. `NoiseMarginRule(metric, margin)` — drop algorithms whose holdout metric is worse than `best + margin`. Within-noise algorithms survive.
+2. `ShapNativeRule()` — prefer algorithms with native TreeSHAP support (LightGBM/XGBoost/RF) over linear models that need KernelSHAP.
+3. `InferenceLatencyRule()` — tie-break on per-sample inference time (1000-sample warmup + average).
+
+The winner is written to [config/active_algorithm.yaml](config/active_algorithm.yaml) with a `_rationale` block (selector trace). The daily ETL DAG reads this file at the top of `_run_ml_predictions` and passes `algorithm=...` to each model's `train()` — so a new winner takes effect on the next pipeline run with **zero code deploys**. If the file is missing or unreadable, models fall back to their compiled-in default algorithm.
+
+The bake-off itself runs in two places:
+- **Manually** via `python -m etl.ml.bakeoff --model all --auto-promote-winner` (host or any container).
+- **Weekly** via [dags/express_fm_bakeoff_dag.py](dags/express_fm_bakeoff_dag.py) — Monday 03:00 Africa/Tunis (3 hours before daily ETL). Self-correcting algorithm selection as the dataset grows; failures here don't block the daily DAG (warehouse keeps using the last successfully promoted choice). 30-min execution timeout, 1 retry @ 15min delay.
+
+Why weekly cadence (not daily): algorithm choice should rarely flip — daily bake-offs make winners thrash on coin-flip noise at small dataset sizes.
+
+**MLflow (Phase 3b — [etl/ml/mlflow_setup.py](etl/ml/mlflow_setup.py)):**
+- **Tracking + Registry server** in [docker-compose.yml](docker-compose.yml) under service `mlflow`. SQLite backend (`mlflow_db` volume), local artifact store (`mlflow_artifacts` volume). Required CLI flags: `--serve-artifacts --artifacts-destination /mlflow/artifacts --allowed-hosts "*"`. The `--serve-artifacts` flag tells MLflow to proxy artifact reads/writes through its HTTP API so the client doesn't need filesystem access to the server-side artifact root (otherwise the client tries to write to `/mlflow/artifacts/<exp_id>` on its own filesystem and fails). `--allowed-hosts "*"` works around MLflow 3.x's DNS-rebinding protection that rejects non-localhost Host headers (env var doesn't apply; must be CLI).
+- **Per-run logging:** every model's `train()` logs params + train/holdout metrics + the fit estimator as an artifact. The same metrics are persisted to `warehouse.ml_model_runs` so Power BI doesn't need to query MLflow.
+- **Registered models + alias-based promotion:** `expressfm_engagement` / `expressfm_performance` / `expressfm_impressions` / `expressfm_anomaly` are registered each run. After every run, `promote_if_better(model_name, metric, direction)` compares the new version to whatever currently holds the `production` alias; if better, the alias is moved. First version always gets promoted (no baseline).
+- **Local fallback:** if `MLFLOW_TRACKING_URI` is empty/unset, logging falls back to a local file store at `./mlruns/` and registry features are skipped (the runner doesn't crash). Useful for `run_pipeline.py` runs outside Docker.
+
+**Feature store + drift monitoring (Phase 3b.4 — [etl/ml/feature_store.py](etl/ml/feature_store.py), [etl/ml/drift.py](etl/ml/drift.py)):**
+- **`warehouse.features_post`** — wide-schema snapshot of every feature value for every post, keyed by `(post_id, feature_set_version)`. `feature_set_version` is the run's `model_version` so feature→prediction provenance is a single JOIN. Categorical columns stored as **raw strings** (NOT one-hot) — one-hot is a transform artifact and new categories would explode the column count. PCA embedding components (`emb_pca_0..4`) ARE stored because they're the model's input for semantic features and we want drift on them. `day_num` is derived inside `feature_store.persist_features` from `day_of_week` using the same `DAY_ORDER` mapping the FeaturePipeline uses, so the snapshot matches what the model actually saw.
+- Why a separate table (vs reading staging on demand): (a) reproducibility — re-train any model on the exact historical feature values; (b) drift detection source. Wide schema means PSI/KS run in plain SQL without JSONB unwrapping.
+- **`warehouse.ml_drift_log`** — one row per `(drift_run_id, feature_name)`. Every daily ML run compares its current `feature_set_version` against the **FIXED baseline** (the earliest version in `features_post` — never moves). Rolling baselines absorb slow drift over months and defeat the whole purpose. Operator rebaseline = `DELETE FROM features_post WHERE feature_set_version = <oldest>` and the next run picks a new anchor.
+- **How drift is computed** — three statistical tests, chosen per feature type:
+  - **PSI** (Population Stability Index) on numerics. 10 quantile bins from baseline. Bands: `<0.10` stable, `0.10-0.25` minor, `>0.25` significant. Industry-standard.
+  - **KS** (Kolmogorov-Smirnov 2-sample) on numerics. Sensitive to shape changes PSI misses when means align. Used as secondary signal — borderline-stable PSI gets upgraded to minor when KS p-value < 0.01.
+  - **Chi-square goodness-of-fit** on categoricals. PSI on a fast-moving categorical (e.g. program with new shows added) overstates drift because new categories hit zero-baseline bins. New categories are detected separately and stored in `notes.new_categories` JSONB.
+- **Warn-only by design** — significant drift logs loudly and surfaces in `notify_success`'s drift block + XCom, but doesn't fail the DAG. Drift is for *visibility*, not gating: the operator decides whether to retrain / rebaseline / investigate. Quality gates still hard-fail on data integrity violations (`ML_OUTPUT_ASSERTIONS`).
+- **Where the orchestrator lives** — `etl/ml/drift.run_drift_check(conn, current_version=)` is the entry point used by both the DAG task and standalone scripts. The DAG calls it from the `drift_monitor` task between `ml_predictions` and `quality_gate`.
+
 ### Orchestration
 
-[dags/express_fm_etl_dag.py](dags/express_fm_etl_dag.py): `start → test_db_connection → extract_and_load → transform → quality_gate → ml_predictions → notify_success → end`. The `quality_gate` task runs raw SQL assertions against the warehouse (FK integrity on `fact_hashtag_performance`, `reach ≤ impressions`, fact-count vs non-deleted staging count, etc.) and **hard-fails the DAG** on any violation. When changing the warehouse schema, update both the DDL in `transform.py` and the `ASSERTIONS` list in the DAG.
+Two DAGs, intentionally separated so a bake-off failure can't take down the daily pipeline:
 
-`docker-compose.yml` provisions **two separate** Postgres instances: `airflow-db` (Airflow metadata, internal-only) and `expressfm-db` (warehouse, exposed on host port **5433** to avoid clashing with a local Postgres on 5432). Inside containers the warehouse host is `expressfm-db:5432`; from your host machine it's `localhost:5433`. The image is `ademblggg/expressfm:latest`, built from [Dockerfile](Dockerfile) (Airflow 2.9.2 base).
+**[dags/express_fm_etl_dag.py](dags/express_fm_etl_dag.py) — daily 06:00 Africa/Tunis** (timezone pinned via `pendulum.datetime(..., tz="Africa/Tunis")`):
+```
+start → test_db_connection → extract_and_load → transform → ml_predictions → drift_monitor → quality_gate → notify_success → end
+```
+The `quality_gate` task runs **AFTER** `ml_predictions` and `drift_monitor` (was before in an earlier design that duplicated `transform.run()`'s own warehouse assertions). It validates the **ML output layer** — every latest-model_version table is populated, no NULL `model_version`, prediction count matches `fact_post_metrics`, `ml_model_runs` got a row, **`features_post` got a row per fact for this version**. Catches the silent-failure mode "ml_predictions completed without raising but no rows actually landed in ml_*". The `drift_monitor` task (Phase 3b.4) runs PSI/KS/chi-square between the just-persisted feature snapshot and the fixed baseline (first version in `features_post`); WARN-only by design — significant drift surfaces in `notify_success` but doesn't halt the pipeline. Per-task `execution_timeout` is set; `test_db_connection` has aggressive retries (3 × 30s) for transient DB hiccups. The `notify_success` task prints a rich summary block: warehouse counts + per-model holdout metrics + active algorithms + MLflow tracking URL + drift summary.
+
+**[dags/express_fm_bakeoff_dag.py](dags/express_fm_bakeoff_dag.py) — Monday 03:00 Africa/Tunis:** `start → run_bakeoff → notify_success → end`. Re-validates the algorithm choice for all three supervised models, writes winners to `config/active_algorithm.yaml`, logs every fit to MLflow. Failures here keep the daily DAG running on the last successfully promoted algorithms.
+
+**Shared assertions module ([etl/quality_gate.py](etl/quality_gate.py)):** the single source of truth for both stages of validation:
+- `WAREHOUSE_ASSERTIONS` — fact/dim consistency (FK integrity on `fact_hashtag_performance`, `reach ≤ impressions`, fact-count vs non-deleted staging count, no null platform_id/program_id/title in facts). Imported and run by `transform.run()` — raises before ML even starts. Also imported by `etl/transform.py:ASSERTIONS` which appends one transform-stage-specific warn-only check ("Unknown city").
+- `ML_OUTPUT_ASSERTIONS` — latest model_version populated for each `ml_*` table, no null `model_version`, engagement-prediction count matches `fact_post_metrics`. Imported and run by the DAG's `quality_gate` task post-ML.
+- `run_assertions(conn, assertions, warn_only=)` and `assert_clean(conn, assertions, stage_label=)` helpers used by both call-sites.
+
+When changing the warehouse schema or adding a new ML table, edit `etl/quality_gate.py` — **never** add assertions inline in the DAG or transform module again.
+
+**Docker stack ([docker-compose.yml](docker-compose.yml))** — four service families:
+- `airflow-db` (Postgres 16, internal-only) — Airflow metadata
+- `expressfm-db` (Postgres 16, host port **5433**, container port 5432) — warehouse. Inside containers: `expressfm-db:5432`; from host: `localhost:5433`. The port split avoids clashing with a local Postgres on 5432.
+- `airflow-scheduler` + `airflow-webserver` + `airflow-init` — built from [Dockerfile](Dockerfile) (Airflow 2.9.2 base). Image: `ademblggg/expressfm:latest`. System packages include `libgomp1` (OpenMP runtime — required by both `lightgbm` and `xgboost` native shared libraries; absent from the Airflow base image). Python deps: CPU-only torch installed FIRST from `download.pytorch.org/whl/cpu` to skip ~1 GB of CUDA libraries, then `requirements.txt`.
+- `mlflow` — Phase 3b tracking + registry. SQLite backend in volume `mlflow_db`, artifacts in volume `mlflow_artifacts`. Exposed on host port **5000**.
+
+`docker compose down -v` wipes both `airflow-db` AND `mlflow_db` volumes; warehouse data in `expressfm-db` is on its own volume and survives.
 
 ## Conventions
 
@@ -171,8 +241,11 @@ Requires ≥50 fact rows — fewer rows is an early-return, not a failure.
 - **Single DB connection helper**: never instantiate `psycopg2.connect` directly outside `etl/db.py` (the one exception is `scripts/reset_database.py`, which has to connect to the `postgres` system DB before `expressfm` exists). New batch inserts should go through `execute_values` from `etl/db.py`.
 - **Star schema is the contract with Power BI**: relationships and DAX measures are documented in [README.md](README.md). Changing a fact or dimension key breaks the `.pbix` file — bump the schema "v" comment in `transform.py` and update the migration block.
 - **`config/settings.py` is the single tuning surface** — environment-driven, with sensible defaults. Add new tunables here, not as module-level constants in `etl/`.
-- **All `ml_*` DDL lives in [etl/ml/ddl.py](etl/ml/ddl.py)** — never `CREATE TABLE` inside a model module. `scripts/init_db.py` is the single owner that calls `init_staging() → init_warehouse() → init_ml()`. Migrations are idempotent `ALTER … IF NOT EXISTS` or `DO $$ … END $$` blocks; append to `ML_MIGRATIONS` in chronological order, never edit historical entries.
+- **All `ml_*` DDL lives in [etl/ml/ddl.py](etl/ml/ddl.py)** — never `CREATE TABLE` inside a model module. `scripts/init_db.py` is the single owner that calls `init_staging() → init_warehouse() → init_ml()`. Migrations are idempotent `ALTER … IF NOT EXISTS` or `DO $$ … END $$` blocks; append to `ML_MIGRATIONS` in chronological order, never edit historical entries. `DROP TABLE IF EXISTS` migrations are fine for orphaned tables (e.g. `ml_predictions`, `ml_features` — relics of the pre-Phase-3a monolith, removed in a migration).
 - **Honest holdout discipline:** any new ML model added to `etl/ml/models/` MUST take a `train_df` / `test_df` separation from `splits.time_based_split()`. Fit on `train_df` only; report holdout metrics via [etl/ml/metrics.py](etl/ml/metrics.py) with `prefix="holdout_"`. Persist via [writers.record_model_run()](etl/ml/writers.py) into `warehouse.ml_model_runs`. If a future contributor uses `cross_val_score(cv=5)` on temporal data, reject it on review.
+- **Quality assertions are centralised** in [etl/quality_gate.py](etl/quality_gate.py) (`WAREHOUSE_ASSERTIONS` + `ML_OUTPUT_ASSERTIONS`). Both `etl/transform.py` and the DAG's `quality_gate` task import from here — never inline SQL assertions in either file. Adding a new check = editing one file.
+- **Algorithm selection is data, not code** — `config/active_algorithm.yaml` is committed to git and drives `_run_ml_predictions` in the DAG. Edit the YAML to manually override; let the weekly bake-off DAG rewrite it for automated selection. Never hard-code an algorithm choice inside `etl/ml/models/*.py` — add it to `_make_estimator()` + register it in `etl/ml/bakeoff_specs.py`.
+- **Pluggable algorithm pattern in models:** every supervised model exposes a `_make_estimator(algorithm: str, ...)` factory. Train signature is `train(df, algorithm=None, ...)`; `None` means "use the package-level default". When adding a new algorithm, also add a candidate entry to the relevant `*_BAKEOFF` spec in [etl/ml/bakeoff_specs.py](etl/ml/bakeoff_specs.py) so the weekly DAG considers it.
 
 ## Recent significant changes (2026-05)
 
@@ -202,16 +275,36 @@ Requires ≥50 fact rows — fewer rows is an early-return, not a failure.
 | 6. Prophet trend | `972aab6` | Replaces linear Ridge; per-(platform, program) Prophet with Tunisian Ramadan + civil holidays + 80% bands |
 | 11. Counterfactual backtest | `54e3729` | Matched-cohort lift analysis, bootstrap 95% CI, written to `ml_backtest_summary` + `ml_backtest_posts` |
 
-**Test count:** 94 (47 data quality + 47 ML covering splits, features, metrics, calibration, anomaly categorisation, graph features, NLP helpers, Tunisian holidays, backtest bootstrap + cohort lookup).
+**Test count after Phase 3a:** 94 (47 data quality + 47 ML covering splits, features, metrics, calibration, anomaly categorisation, graph features, NLP helpers, Tunisian holidays, backtest bootstrap + cohort lookup).
 
 **Phase 3a pinned deps** in [requirements.txt](requirements.txt):
 - `lightgbm==4.6.0`, `mapie==1.4.0`, `shap==0.51.0`, `networkx==3.6.1`, `prophet==1.3.0`
 - NLP stack: `torch>=2.10,<3`, `transformers>=4.46,<5` (5.x has an XLM-R tokenizer regression — do not upgrade), `sentence-transformers==5.5.0`, `sentencepiece==0.2.1`
 
+**Phase 3b — MLOps wrap — COMPLETE (Docker MLflow + multi-algorithm bake-off + two-DAG architecture)**
+
+| Step | What it adds |
+|---|---|
+| 3b.1 | MLflow tracking helper ([etl/ml/mlflow_setup.py](etl/ml/mlflow_setup.py)); engagement model logs params + metrics + fit estimator |
+| 3b.2 | All four supervised models log to MLflow; `promote_if_better` moves `production` alias on improvement; first version auto-promoted |
+| 3b.3 | MLflow service in [docker-compose.yml](docker-compose.yml) — SQLite backend (`mlflow_db` vol), local artifacts (`mlflow_artifacts` vol), `--serve-artifacts --allowed-hosts "*"`. Airflow image rebuilt with CPU-only torch (saves ~1.5 GB) + `libgomp1` system package (required by lightgbm/xgboost native libs; absent from Airflow base) |
+| B++ bake-off | [etl/ml/bakeoff.py](etl/ml/bakeoff.py) — N-repeat × M-algorithm grid, multi-criteria selector (NoiseMargin → ShapNative → InferenceLatency), auto-writes `config/active_algorithm.yaml`. Weekly DAG ([dags/express_fm_bakeoff_dag.py](dags/express_fm_bakeoff_dag.py)) runs Monday 03:00 Africa/Tunis |
+| Daily DAG cleanup | `quality_gate` moved AFTER `ml_predictions` and repurposed to ML output validation (uses `ML_OUTPUT_ASSERTIONS`); shared `etl/quality_gate.py` module; `pendulum`-pinned tz; per-task `execution_timeout`; enriched `notify_success` (model_version + active algorithms + holdout metrics + MLflow URL) |
+| Orphan cleanup | `warehouse.ml_predictions` (0 rows) and `warehouse.ml_features` (49 stale rows) dropped via `ML_MIGRATIONS`. Both were pre-Phase-3a relics — old monolith's combined predictions table + static feature snapshot |
+| 3b.4 Feature store + drift | [etl/ml/feature_store.py](etl/ml/feature_store.py) writes wide-schema feature snapshots to `warehouse.features_post` per `(post_id, feature_set_version)`. [etl/ml/drift.py](etl/ml/drift.py) computes PSI + KS + chi-square against the FIXED baseline (first version ever persisted) and writes to `warehouse.ml_drift_log`. New `drift_monitor` task in daily DAG between `ml_predictions` and `quality_gate` (warn-only). 2 new `ML_OUTPUT_ASSERTIONS` ensure feature_post parity with `fact_post_metrics`. Enriched `notify_success` summary block lists drifting features. |
+
+**Phase 3b pinned deps** added to [requirements.txt](requirements.txt):
+- `mlflow==3.12.0` (also forces `pandas>=2.3,<3` — mlflow 3.12 doesn't support pandas 3 yet)
+- `xgboost>=2,<4` (second algorithm option in the bake-off; sklearn-style API, TreeSHAP-compatible)
+- `scipy` (already present transitively via scikit-learn) — used by [etl/ml/drift.py](etl/ml/drift.py) for `stats.ks_2samp` + `stats.chisquare`.
+
+**Test count after Phase 3b.4: 126** (109 + 17 new covering PSI canonical cases, KS pvalue gradient, chi-square + new-category detection, severity classification edge cases).
+
 **Where the outputs are consumed:**
-- **Power BI (`DashboardPFE.pbix`)** — retrospective analytics. Connect to `localhost:5433` and consume the new columns: conformal bands on engagement predictions, SHAP drill-through JSONB, reliability diagrams (`ml_calibration`), anomaly categories, Prophet forecast bands, hashtag communities, backtest lift cards.
-- **Web app (Phase 4, not yet built)** — predictive + interactive. FastAPI loads the LightGBM model + a Streamlit front-end exposes a "score this draft post" endpoint with SHAP explanation and "best slot for this content" recommendation. This is the defense demo.
+- **Power BI (`DashboardPFE.pbix`)** — retrospective analytics. Connect to `localhost:5433` and consume the new columns: conformal bands on engagement predictions, SHAP drill-through JSONB, reliability diagrams (`ml_calibration`), anomaly categories, Prophet forecast bands, hashtag communities, backtest lift cards. To avoid the historical-version NULL artifact in Navigator preview, either filter to `MAX(model_version)` in Power Query or build a `vw_ml_*_latest` view per table.
+- **MLflow UI** — `http://localhost:5000`. Per-run params/metrics/artifacts, registered models with `production` alias, bake-off comparison runs grouped by experiment.
+- **Web app (Phase 4, not yet built)** — predictive + interactive. FastAPI loads the model via `models:/expressfm_engagement@production` (no code change needed when the bake-off promotes a new algorithm). NOT Streamlit — target is a polished EY-themed Next.js / Reflex front-end for the defense demo.
 
 **Phase 1 — Real API ingestion: DROPPED** (no client credentials for Express FM accounts). Frame in thesis as "deferred pending credential access"; the architecture is connector-agnostic so a future Meta/LinkedIn/YouTube connector is a localised swap. See [PFE upgrade plan memory](C:/Users/ademb/.claude/projects/c--Users-ademb-Desktop-PFE-Social-Media-BI-Project/memory/pfe-upgrade-plan.md) for the full revised plan.
 
-**Next: Phase 3b (MLflow + feature store + drift) or Phase 4 (NLP + FastAPI + Streamlit demo).** Decide based on whether you want production infrastructure (3b) or the live defense demo (4) first.
+**Next: Phase 4 — EY-themed FastAPI service (loads `models:/expressfm_engagement@production` from MLflow) + polished Next.js / Reflex front-end exposing "score this draft post" (SHAP explain) and "best slot for this content" (counterfactual recommender) endpoints. The defense demo.**

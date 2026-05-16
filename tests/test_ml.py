@@ -784,3 +784,144 @@ class TestActiveAlgorithmConfig:
         cfg_path = tmp_path / "does_not_exist.yaml"
         monkeypatch.setattr(bakeoff, "CONFIG_PATH", cfg_path)
         assert bakeoff.load_active_algorithms() == {}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Phase 3b.4 — Drift detection (PSI / KS / chi-square)
+# ─────────────────────────────────────────────────────────────────────────────
+class TestDriftPSI:
+    """PSI — Population Stability Index. Standard bands: <0.10 stable,
+    0.10–0.25 minor, >0.25 significant. Tests cover the canonical
+    no-drift, mild-shift, and large-shift cases."""
+
+    def test_identical_distributions_psi_is_zero(self):
+        from etl.ml.drift import compute_psi
+        rng = np.random.default_rng(0)
+        x = rng.normal(0, 1, size=5000)
+        # Same draw → PSI is exactly 0 modulo floating-point noise.
+        assert compute_psi(x, x.copy()) == pytest.approx(0.0, abs=1e-9)
+
+    def test_small_shift_lands_in_stable_band(self):
+        from etl.ml.drift import PSI_STABLE_MAX, compute_psi
+        rng = np.random.default_rng(1)
+        baseline = rng.normal(0, 1, size=10_000)
+        current = rng.normal(0.05, 1, size=10_000)  # tiny mean shift
+        psi = compute_psi(baseline, current)
+        assert 0 <= psi < PSI_STABLE_MAX
+
+    def test_large_shift_lands_in_significant_band(self):
+        from etl.ml.drift import PSI_MINOR_MAX, compute_psi
+        rng = np.random.default_rng(2)
+        baseline = rng.normal(0, 1, size=5000)
+        # ~1.5 sigma mean shift — well into "significant"
+        current = rng.normal(1.5, 1, size=5000)
+        psi = compute_psi(baseline, current)
+        assert psi > PSI_MINOR_MAX
+
+    def test_degenerate_baseline_constant_value(self):
+        from etl.ml.drift import compute_psi
+        baseline = np.zeros(100)
+        # current matches — defined as stable (PSI=0).
+        assert compute_psi(baseline, np.zeros(50)) == 0.0
+        # current differs — PSI is infinite (undefined band but >> threshold).
+        assert compute_psi(baseline, np.ones(50)) == float("inf")
+
+    def test_empty_input_returns_nan(self):
+        from etl.ml.drift import compute_psi
+        result = compute_psi(np.array([]), np.array([1, 2, 3]))
+        assert np.isnan(result)
+
+
+class TestDriftKS:
+    """Kolmogorov-Smirnov 2-sample test."""
+
+    def test_identical_samples_high_pvalue(self):
+        from etl.ml.drift import compute_ks
+        rng = np.random.default_rng(3)
+        x = rng.normal(0, 1, size=500)
+        _, pvalue = compute_ks(x, x.copy())
+        # Identical samples → KS p-value ~1.
+        assert pvalue > 0.99
+
+    def test_different_distributions_low_pvalue(self):
+        from etl.ml.drift import compute_ks
+        rng = np.random.default_rng(4)
+        # N(0,1) vs N(2,1) — same shape, large mean shift.
+        a = rng.normal(0, 1, size=500)
+        b = rng.normal(2, 1, size=500)
+        stat, pvalue = compute_ks(a, b)
+        assert pvalue < 0.001
+        assert stat > 0.5  # max CDF gap is large
+
+
+class TestDriftCategorical:
+    """Chi-square + new-category detection on categorical features."""
+
+    def test_identical_categorical_distributions(self):
+        from etl.ml.drift import compute_categorical_drift
+        baseline = ["A", "B", "C"] * 100
+        current = ["A", "B", "C"] * 80
+        chi2, p, new_cats = compute_categorical_drift(baseline, current)
+        assert new_cats == []
+        # Same proportions — p-value should be close to 1.
+        assert p > 0.9
+
+    def test_new_category_detected(self):
+        from etl.ml.drift import compute_categorical_drift
+        baseline = ["A", "B"] * 50
+        current = ["A", "B", "C", "C", "C"] * 10
+        _, _, new_cats = compute_categorical_drift(baseline, current)
+        assert new_cats == ["C"]
+
+    def test_proportion_shift_low_pvalue(self):
+        from etl.ml.drift import compute_categorical_drift
+        # Baseline is 50/50 A/B; current is 90/10 — strong proportion shift.
+        baseline = ["A"] * 500 + ["B"] * 500
+        current = ["A"] * 900 + ["B"] * 100
+        _, p, _ = compute_categorical_drift(baseline, current)
+        assert p < 1e-5
+
+    def test_empty_input_returns_nans(self):
+        from etl.ml.drift import compute_categorical_drift
+        chi2, p, new_cats = compute_categorical_drift([], ["A", "B"])
+        assert np.isnan(chi2)
+        assert np.isnan(p)
+        assert new_cats == []
+
+
+class TestDriftSeverityClassification:
+    """The two private classifiers that map raw metrics to severity bands."""
+
+    def test_numeric_significant_psi_overrides_ks(self):
+        from etl.ml.drift import _classify_numeric
+        # PSI well past 0.25 → significant regardless of KS p-value.
+        assert _classify_numeric(psi=0.30, ks_pvalue=0.99) == "significant"
+
+    def test_numeric_stable_psi_with_strong_ks_promoted_to_minor(self):
+        # PSI is borderline-stable (>= half of 0.10) AND KS p-value is
+        # very low — secondary signal should bump severity to 'minor'
+        # so a same-mean / different-shape distribution doesn't slip through.
+        from etl.ml.drift import _classify_numeric
+        result = _classify_numeric(psi=0.06, ks_pvalue=0.0001)
+        assert result == "minor"
+
+    def test_numeric_stable_psi_and_high_ks_stays_stable(self):
+        from etl.ml.drift import _classify_numeric
+        assert _classify_numeric(psi=0.05, ks_pvalue=0.8) == "stable"
+
+    def test_categorical_new_categories_alone_minor(self):
+        from etl.ml.drift import _classify_categorical
+        # Even with a high p-value, the presence of new categories
+        # should warrant at least 'minor' so the operator notices.
+        assert _classify_categorical(chi2_pvalue=0.9, new_categories=["new"]) == "minor"
+
+    def test_categorical_significant_requires_both_signals(self):
+        from etl.ml.drift import _classify_categorical
+        # Low p-value alone → minor (not significant) without new categories.
+        assert _classify_categorical(chi2_pvalue=0.0001, new_categories=[]) == "minor"
+        # Both signals → significant.
+        assert _classify_categorical(chi2_pvalue=0.0001, new_categories=["x"]) == "significant"
+
+    def test_categorical_stable_when_no_signal(self):
+        from etl.ml.drift import _classify_categorical
+        assert _classify_categorical(chi2_pvalue=0.5, new_categories=[]) == "stable"

@@ -6,9 +6,17 @@
 FROM apache/airflow:2.9.2
 
 # ── Install system dependencies ────────────────────────────────────────────
+# libgomp1 = GNU OpenMP runtime. Required by lightgbm AND xgboost native
+# shared libraries (.so). Without it, `import lightgbm` and `import xgboost`
+# fail at module-load time with:
+#   OSError: libgomp.so.1: cannot open shared object file
+# The PyPI wheels for these libs declare libgomp as a system runtime dep
+# and do NOT bundle it. The apache/airflow base image is Debian slim and
+# does not ship libgomp by default.
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
     postgresql-client \
+    libgomp1 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
