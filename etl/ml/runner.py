@@ -21,7 +21,7 @@ import uuid
 from datetime import UTC, datetime
 
 from etl.db import get_conn
-from etl.ml import backtest
+from etl.ml import backtest, mlflow_setup
 from etl.ml import nlp_features as nlp
 from etl.ml.data import load_fact_data
 from etl.ml.features import FeaturePipeline
@@ -54,6 +54,13 @@ def run(dry_run: bool = False) -> None:
     log.info(f"  dry_run = {dry_run}")
     model_version = _make_version()
     log.info(f"  model_version = {model_version}")
+
+    # MLflow setup — graceful: missing server or env var falls back to a
+    # local file store at ./mlruns. Each training step logs its own run.
+    try:
+        mlflow_setup.configure()
+    except Exception as e:
+        log.warning(f"[mlflow] setup failed — runs will not be tracked: {e}")
 
     conn = get_conn()
     try:
@@ -167,18 +174,35 @@ def run(dry_run: bool = False) -> None:
 
         # ── Per-model run record (holdout metrics for the thesis) ─────────────
         run_id_eng = _make_run_id()
+        eng_params = {
+            "model": "LGBMRegressor+SplitConformal",
+            "n_estimators": 400, "learning_rate": 0.05,
+            "objective": "regression_l1",
+            "conformal_alpha": 0.2,
+        }
+        eng_notes = "Phase 3a step 4 — LightGBM + Split-Conformal Prediction."
         record_model_run(
             conn, run_id_eng, "engagement", model_version,
             train_n=len(train_df), holdout_n=len(test_df),
             holdout_metrics=eng_holdout_m, train_metrics=eng_train_m,
-            params={
-                "model": "LGBMRegressor+SplitConformal",
-                "n_estimators": 400, "learning_rate": 0.05,
-                "objective": "regression_l1",
-                "conformal_alpha": 0.2,
-            },
-            notes="Phase 3a step 4 — LightGBM + Split-Conformal Prediction.",
+            params=eng_params,
+            notes=eng_notes,
         )
+        # MLflow parallel record — params + metrics + artifact. Best-effort:
+        # tracking server unreachable is a warning, not a pipeline failure.
+        try:
+            mlflow_setup.log_model_run(
+                model_name="engagement",
+                params=eng_params,
+                train_metrics=eng_train_m,
+                holdout_metrics=eng_holdout_m,
+                expressfm_run_id=run_id_eng,
+                model_version=model_version,
+                sklearn_model=eng_base_lgbm,
+                notes=eng_notes,
+            )
+        except Exception as e:
+            log.warning(f"[mlflow] engagement log failed: {e}")
 
         # ── Counterfactual backtest (step 11) ─────────────────────────────────
         # Reuses the engagement model + held-out test_df to ask: "what slot

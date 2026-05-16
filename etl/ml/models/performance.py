@@ -73,9 +73,13 @@ def _compute_thresholds(train_df: pd.DataFrame) -> tuple[float, float]:
     return p33, p66
 
 
-def _label(er: np.ndarray, p33: float, p66: float) -> np.ndarray:
+def _label(er, p33: float, p66: float) -> np.ndarray:
+    # pandas 3.x: pd.cut on an ndarray input returns an ndarray (not a
+    # Categorical), so the .astype(str).to_numpy() chain blows up. Wrap
+    # in pd.Series to force the Categorical path, then to_numpy() works.
+    series = er if isinstance(er, pd.Series) else pd.Series(np.asarray(er))
     return pd.cut(
-        er, bins=[-np.inf, p33, p66, np.inf], labels=LABELS
+        series, bins=[-np.inf, p33, p66, np.inf], labels=LABELS
     ).astype(str).to_numpy()
 
 

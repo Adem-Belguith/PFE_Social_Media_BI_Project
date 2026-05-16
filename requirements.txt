@@ -57,6 +57,15 @@ sentencepiece==0.2.1
 # forecasts with custom holidays at this code-complexity level.
 prophet==1.3.0
 
+# ── MLOps — MLflow for experiment tracking + model registry ───────────────────
+# Phase 3b. Each training run logs params + train/holdout metrics + the fit
+# model as an artifact, with a stable run_id linked to warehouse.ml_model_runs.
+# Promoted models get a `production` alias; scoring loads
+# `models:/engagement@production` so re-training doesn't require a code deploy.
+# Defaults to a local file-based store at ./mlruns; a Postgres-backed HTTP
+# server is provisioned in docker-compose.yml for the team-shareable variant.
+mlflow==3.12.0
+
 # ── Validation ────────────────────────────────────────────────────────────────
 # Source-boundary validation: fail loud on malformed API payloads at extract
 # time, instead of producing silent drops mid-pipeline. Used in etl/schemas.py.
