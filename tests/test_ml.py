@@ -19,6 +19,7 @@ import pytest
 
 from etl.ml.features import FeaturePipeline
 from etl.ml.graph_features import compute_features
+from etl.ml.holidays import tunisian_holidays
 from etl.ml.metrics import classification_metrics, regression_metrics
 from etl.ml.models.anomaly import _categorise
 from etl.ml.models.performance import _brier_multiclass, _ece, _reliability_bins
@@ -365,3 +366,48 @@ class TestNlpHelpers:
             "Tune in!"
         )
         assert stats["n_hashtags_in_text"] == 4
+
+
+class TestTunisianHolidays:
+    """Phase 3a step 6: Prophet-compatible Tunisian holiday calendar."""
+
+    def test_schema_matches_prophet(self):
+        df = tunisian_holidays(2024, 2026)
+        assert set(df.columns) == {"holiday", "ds", "lower_window", "upper_window"}
+        assert pd.api.types.is_datetime64_any_dtype(df["ds"])
+
+    def test_includes_civil_holidays(self):
+        df = tunisian_holidays(2026, 2026)
+        names = set(df["holiday"])
+        for required in [
+            "NewYear", "IndependenceDay", "LabourDay",
+            "RepublicDay", "RevolutionDay",
+        ]:
+            assert required in names
+
+    def test_ramadan_window_covers_29_days(self):
+        df = tunisian_holidays(2026, 2026)
+        ramadan = df[df["holiday"] == "Ramadan"]
+        assert len(ramadan) == 1
+        # lower_window=0 + upper_window=29 = 30-day window including start day
+        assert ramadan.iloc[0]["lower_window"] == 0
+        assert ramadan.iloc[0]["upper_window"] == 29
+
+    def test_eid_follows_ramadan(self):
+        df = tunisian_holidays(2026, 2026)
+        rmd = df[df["holiday"] == "Ramadan"].iloc[0]
+        eid = df[df["holiday"] == "EidAlFitr"].iloc[0]
+        gap = (eid["ds"] - rmd["ds"]).days
+        # Eid lands ~30 days after Ramadan onset (1-2 days after it ends)
+        assert 29 <= gap <= 31
+
+    def test_multi_year_span(self):
+        df = tunisian_holidays(2024, 2028)
+        # Each year has 8 civil holidays + Ramadan + Eid = 10 entries
+        # 5 years × 10 = 50 (some years may differ if Ramadan date missing)
+        assert len(df) >= 40
+
+    def test_sorted_by_date(self):
+        df = tunisian_holidays(2024, 2028)
+        ds_list = df["ds"].tolist()
+        assert ds_list == sorted(ds_list)
