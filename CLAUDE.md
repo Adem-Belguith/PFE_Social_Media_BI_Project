@@ -89,21 +89,26 @@ The original `etl/ml_predictions.py` has been refactored into [etl/ml/](etl/ml/)
 ```
 etl/ml/
 ├── __init__.py
-├── data.py        — load_fact_data() from warehouse (manual cursor, no read_sql hang under Airflow)
-├── features.py    — FeaturePipeline (fit-once OneHotEncoder, handle_unknown="ignore")
-├── splits.py      — time_based_split() + time_series_cv_folds() (NO shuffled k-fold)
-├── metrics.py     — regression/classification metrics with train_/holdout_ prefix
-├── ddl.py         — all warehouse.ml_* DDL + idempotent ALTER migrations (single owner)
-├── writers.py     — upsert_predictions, upsert_calibration_rows, record_model_run
-├── explain.py     — TreeSHAP wrapper, per-prediction top-K feature attribution
-├── runner.py      — orchestrator: load → split → train each model → evaluate → score → write
+├── data.py             — load_fact_data() w/ LEFT JOIN on staging.post_nlp_features
+├── features.py         — FeaturePipeline (OneHotEncoder + PCA(5) over embeddings)
+├── splits.py           — time_based_split() + time_series_cv_folds() (NO shuffled k-fold)
+├── metrics.py          — regression/classification metrics with train_/holdout_ prefix
+├── ddl.py              — all warehouse.ml_* + staging.post_nlp_features DDL + migrations
+├── writers.py          — upsert_predictions, upsert_calibration_rows,
+                          upsert_backtest_summary, upsert_backtest_posts, record_model_run
+├── explain.py          — TreeSHAP wrapper, per-prediction top-K feature attribution
+├── nlp_features.py     — multilingual sentiment + sentence embeddings cache (step 8)
+├── graph_features.py   — hashtag co-occurrence graph + PageRank + betweenness + Louvain (step 7)
+├── holidays.py         — Tunisian holiday calendar (Ramadan + civil) for Prophet (step 6)
+├── backtest.py         — counterfactual recommendation backtest (step 11)
+├── runner.py           — orchestrator: nlp → load → split → train → evaluate → score → write
 └── models/
     ├── engagement.py   — LightGBM (regression_l1) + MAPIE SplitConformalRegressor + SHAP
     ├── impressions.py  — RandomForestRegressor on metadata only (no volume leakage)
-    ├── performance.py  — RandomForestClassifier + isotonic calibration (CalibratedClassifierCV)
+    ├── performance.py  — RandomForestClassifier + isotonic calibration (FrozenEstimator)
     ├── anomaly.py      — Residual-based: predict expected engagement → flag by z-score
-    ├── trend.py        — Per-(platform, program) linear Ridge on weekly aggregates
-    └── hashtag.py      — Rule-based scoring (explicitly NOT ML; counted as one of "six" only for warehouse output)
+    ├── trend.py        — **Prophet** per (platform, program) with Tunisian holidays + 80% bands
+    └── hashtag.py      — Rule-based aggregate + graph features (PageRank/betweenness/Louvain)
 ```
 
 **Honest-validation methodology (the substance of the package):**
@@ -118,9 +123,9 @@ etl/ml/
 | `engagement` | **LightGBM (regression_l1)** + **MAPIE Split-Conformal** + **TreeSHAP** | Conformal gives distribution-free 80% intervals with empirical coverage validated each run (~88% on n=98 holdout — over-coverage in the safe direction). SHAP populates a `shap_top_features` JSONB column per post. |
 | `performance` | **RF + isotonic calibration** via `CalibratedClassifierCV` on a held-back 25% calib slice | Raw RF `predict_proba` is poorly calibrated. Isotonic reduces ECE by ~15% on holdout. Per-bin reliability data persists to `warehouse.ml_calibration` for the Power BI before/after diagram. |
 | `anomaly` | **Residual-based:** reuse the engagement model → `z = (actual - expected) / σ_train` → `NORMAL`/`VIRAL`/`UNDERPERFORMED`/`DATA_QUALITY` | Replaces opaque IsolationForest. Each flag is now actionable: VIRAL = study, UNDERPERFORMED = investigate, DATA_QUALITY = clean. |
-| `impressions` | Baseline RF on metadata-only (no volume leakage) | Faithful refactor; LightGBM quantile + conformal slated as a future upgrade. |
-| `trend` | Linear Ridge per (platform, program) on weekly aggregates | Faithful refactor; Prophet + Tunisian Ramadan holidays slated for step 6. |
-| `hashtag` | Rule-based percentile tiering + recent-vs-historical trend | Honest framing; graph features (PageRank + Louvain on hashtag co-occurrence) slated for step 7. |
+| `impressions` | Baseline RF on metadata-only (no volume leakage) | Faithful refactor; LightGBM quantile + conformal could replace later. |
+| `trend` | **Prophet** with custom Tunisian holiday calendar (Ramadan 29-day window + 8 civil holidays) + 80% prediction bands | Decomposable model (trend + weekly seasonality + holidays + noise). Captures intra-week posting cadence the linear baseline averaged away. 24 fits ~11 sec; emits `predicted_lower` / `predicted_upper`. |
+| `hashtag` | Rule-based aggregate **+ graph features** (PageRank, betweenness, Louvain communities) | Adds `pagerank` / `betweenness_centrality` / `community_id` / `community_size` / `community_label` to `ml_hashtag_performance`. Identifies bridge hashtags (high betweenness) and auto-discovers topic communities. |
 
 **Append-with-version writes (not TRUNCATE):** the warehouse `ml_*` tables use composite `(post_id, model_version)` PKs and `INSERT … ON CONFLICT DO UPDATE` ([writers.py:upsert_predictions](etl/ml/writers.py)). Older `model_version`s accumulate as new generations — backtesting "what did last week's model predict for this post?" is possible without re-running training. Forecast grids (no natural per-row PK) still use `TRUNCATE+INSERT`.
 
@@ -129,9 +134,27 @@ etl/ml/
 **Schema-relevant columns added in Phase 3a (when changing, update both [etl/ml/ddl.py](etl/ml/ddl.py) and the DAG's `ASSERTIONS` list):**
 - `ml_engagement_predictions`: `predicted_lower`, `predicted_upper`, `conformal_alpha`, `shap_top_features` (JSONB), `split`
 - `ml_performance_labels`: `raw_proba` (JSONB), `calibrated_proba` (JSONB), `split` — `confidence_score` is now the **calibrated** max-proba
-- `ml_anomaly_flags`: `actual_engagement`, `expected_engagement`, `residual`, `residual_zscore`, `anomaly_category`
+- `ml_anomaly_flags`: `actual_engagement`, `expected_engagement`, `residual`, `residual_zscore`, `anomaly_category` (NORMAL/VIRAL/UNDERPERFORMED/DATA_QUALITY)
+- `ml_trend_forecast`: `predicted_lower`, `predicted_upper` (Prophet 80% bands)
+- `ml_hashtag_performance`: `pagerank`, `betweenness_centrality`, `community_id`, `community_size`, `community_label`
 
-**New ML tables:** `warehouse.ml_calibration` (per-class per-bin reliability data), `warehouse.ml_model_runs` (per-run metrics).
+**New ML tables:**
+- `warehouse.ml_calibration` — per-(class × bin × method) reliability points (raw vs isotonic)
+- `warehouse.ml_model_runs` — per-(model, model_version) audit row with train/holdout metrics + params JSONB
+- `warehouse.ml_backtest_summary` — counterfactual lift result + 95% bootstrap CI per run_id
+- `warehouse.ml_backtest_posts` — per-holdout-post recommended vs actual slot + lift_pp + cohort size
+
+**New staging table:**
+- `staging.post_nlp_features` — multilingual sentiment + 384-dim embedding (JSONB) + text stats. text_hash drives cache invalidation (re-infer only when post text changes). Lives in staging because it's per-post derived from cleaned text.
+
+**NLP module ([etl/ml/nlp_features.py](etl/ml/nlp_features.py)):**
+- Sentiment via `cardiffnlp/twitter-xlm-roberta-base-sentiment` (multilingual: Arabic/French/English, 3-class).
+- Embeddings via `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384-dim, PCA-reduced to 5 components inside FeaturePipeline at training time so the projection is fit on train data only).
+- **transformers must stay < 5.0** — 5.x misidentifies XLM-R's SentencePiece tokenizer as tiktoken format and crashes. Pin: `transformers>=4.46,<5`.
+- The runner wraps the NLP step in try/except so a model-download failure or missing torch/transformers doesn't kill the pipeline; the engagement model degrades gracefully (NULL columns → zero-filled features).
+
+**Counterfactual backtest ([etl/ml/backtest.py](etl/ml/backtest.py)):**
+For each holdout post, the engagement model scans 168 candidate (day × hour) slots and picks the one that maximises predicted ER. The counterfactual ER is then anchored to OBSERVED outcomes from matched-cohort training posts (same platform + program + day_of_week + hour ± 1). Lift = (counterfactual − actual) in percentage points; aggregated with 95% percentile bootstrap CI. **Do not use pure model-vs-model lift** — it's circular. The matched-cohort design is what makes the chapter defensible.
 
 Requires ≥50 fact rows — fewer rows is an early-return, not a failure.
 
@@ -165,14 +188,30 @@ Requires ≥50 fact rows — fewer rows is an early-return, not a failure.
 - Batch CSV upserts via `execute_values`; `pipeline_runs` record guaranteed on early failure
 - 44 unit tests for `etl/data_quality.py`
 
-**Phase 3a — ML quality upgrade (commits `b0a16f0..cbbf1f9`)**
-- Foundation refactor: monolithic `ml_predictions.py` → [etl/ml/](etl/ml/) package (see Architecture §4)
-- Engagement model: LightGBM + MAPIE Split-Conformal + TreeSHAP (commits `085987d`, `cbbf1f9`)
-- Performance classifier: isotonic calibration via `FrozenEstimator` + reliability-diagram persistence (commit `da9db50`)
-- Anomaly: residual-based with `VIRAL`/`UNDERPERFORMED`/`DATA_QUALITY` categories (commit `dac8fba`)
-- 22 unit tests for `etl/ml/*` covering splits, features, metrics, calibration, anomaly categorisation
-- New runtime deps pinned in [requirements.txt](requirements.txt): `lightgbm==4.6.0`, `mapie==1.4.0`, `shap==0.51.0`
+**Phase 3a — ML quality upgrade — COMPLETE (commits `b0a16f0..54e3729`, 9 steps)**
 
-**Phase 3a still pending:** Prophet trend with Tunisian holidays, hashtag graph features (PageRank + Louvain), NLP features (sentiment + sentence embeddings), counterfactual recommendation backtest.
+| Step | Commit | What it adds |
+|---|---|---|
+| 1. Foundation refactor | `b0a16f0` | `etl/ml/` package, time-based holdout, composite-PK history-preserving writes, `ml_model_runs` |
+| 4. Conformal + LightGBM | `085987d` | MAPIE Split-Conformal Regressor, distribution-free 80% intervals, ~88% empirical coverage |
+| 5. Residual anomaly | `dac8fba` | Reuses engagement model, categorises into VIRAL/UNDERPERFORMED/DATA_QUALITY |
+| 9. Isotonic calibration | `da9db50` | RF + FrozenEstimator-based calibration, per-bin reliability data in `ml_calibration`, ECE reduced ~15% |
+| 10. SHAP | `cbbf1f9` | TreeExplainer per prediction, top-5 features stored as JSONB |
+| 7. Hashtag graph | `71dd33b` | PageRank, betweenness, Louvain communities on hashtag co-occurrence (e.g. `#tunisie` betweenness = 0.93) |
+| 8. NLP features | `e99b5f8` | Multilingual sentiment + 384-dim sentence embedding (PCA(5)), cached by text_hash |
+| 6. Prophet trend | `972aab6` | Replaces linear Ridge; per-(platform, program) Prophet with Tunisian Ramadan + civil holidays + 80% bands |
+| 11. Counterfactual backtest | `54e3729` | Matched-cohort lift analysis, bootstrap 95% CI, written to `ml_backtest_summary` + `ml_backtest_posts` |
+
+**Test count:** 94 (47 data quality + 47 ML covering splits, features, metrics, calibration, anomaly categorisation, graph features, NLP helpers, Tunisian holidays, backtest bootstrap + cohort lookup).
+
+**Phase 3a pinned deps** in [requirements.txt](requirements.txt):
+- `lightgbm==4.6.0`, `mapie==1.4.0`, `shap==0.51.0`, `networkx==3.6.1`, `prophet==1.3.0`
+- NLP stack: `torch>=2.10,<3`, `transformers>=4.46,<5` (5.x has an XLM-R tokenizer regression — do not upgrade), `sentence-transformers==5.5.0`, `sentencepiece==0.2.1`
+
+**Where the outputs are consumed:**
+- **Power BI (`DashboardPFE.pbix`)** — retrospective analytics. Connect to `localhost:5433` and consume the new columns: conformal bands on engagement predictions, SHAP drill-through JSONB, reliability diagrams (`ml_calibration`), anomaly categories, Prophet forecast bands, hashtag communities, backtest lift cards.
+- **Web app (Phase 4, not yet built)** — predictive + interactive. FastAPI loads the LightGBM model + a Streamlit front-end exposes a "score this draft post" endpoint with SHAP explanation and "best slot for this content" recommendation. This is the defense demo.
 
 **Phase 1 — Real API ingestion: DROPPED** (no client credentials for Express FM accounts). Frame in thesis as "deferred pending credential access"; the architecture is connector-agnostic so a future Meta/LinkedIn/YouTube connector is a localised swap. See [PFE upgrade plan memory](C:/Users/ademb/.claude/projects/c--Users-ademb-Desktop-PFE-Social-Media-BI-Project/memory/pfe-upgrade-plan.md) for the full revised plan.
+
+**Next: Phase 3b (MLflow + feature store + drift) or Phase 4 (NLP + FastAPI + Streamlit demo).** Decide based on whether you want production infrastructure (3b) or the live defense demo (4) first.
