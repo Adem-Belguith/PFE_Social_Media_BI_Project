@@ -20,6 +20,10 @@ log = logging.getLogger(__name__)
 
 
 # Order by date ASC — downstream time_based_split assumes chronological order.
+#
+# LEFT JOIN on staging.post_nlp_features (step 8) — NULL columns when NLP
+# inference hasn't been run yet. FeaturePipeline handles NaN via fillna(0)
+# so the engagement model degrades gracefully if NLP is unavailable.
 FACT_LOADER_SQL = """
     SELECT
         f.post_id,
@@ -51,11 +55,24 @@ FACT_LOADER_SQL = """
              ELSE 0 END         AS engagement_rate,
         CASE WHEN f.impressions > 0
              THEN f.clicks::DOUBLE PRECISION / f.impressions
-             ELSE 0 END         AS ctr
+             ELSE 0 END         AS ctr,
+        -- NLP features (NULLs when post hasn't been NLP-scored yet)
+        n.text_length,
+        n.n_hashtags_in_text,
+        n.n_emojis,
+        n.n_uppercase_runs,
+        n.has_question,
+        n.has_exclamation,
+        n.has_url,
+        n.sentiment_label,
+        n.sentiment_score,
+        n.sentiment_confidence,
+        n.embedding             AS nlp_embedding_json
     FROM warehouse.fact_post_metrics f
     JOIN warehouse.dim_platform pl ON pl.platform_id = f.platform_id
     JOIN warehouse.dim_program  pr ON pr.program_id  = f.program_id
     JOIN warehouse.dim_date      d ON d.date_id      = f.date_id
+    LEFT JOIN staging.post_nlp_features n ON n.post_id = f.post_id
     WHERE f.impressions > 0
     ORDER BY d.full_date ASC
 """
@@ -81,10 +98,22 @@ def load_fact_data(conn) -> pd.DataFrame:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype("int64")
 
-    float_cols = ["avg_view_duration_seconds", "engagement_rate", "ctr"]
+    float_cols = ["avg_view_duration_seconds", "engagement_rate", "ctr",
+                  "sentiment_score", "sentiment_confidence"]
     for col in float_cols:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(float)
 
+    # NLP int / bool columns that should not crash if NULL (post never scored).
+    for col in ["text_length", "n_hashtags_in_text", "n_emojis", "n_uppercase_runs"]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype("int64")
+    for col in ["has_question", "has_exclamation", "has_url"]:
+        if col in df.columns:
+            df[col] = df[col].fillna(False).astype(bool)
+
     log.info(f"[load] {len(df):,} rows × {len(df.columns)} columns")
+    n_with_nlp = df.get("nlp_embedding_json", pd.Series(dtype=object)).notna().sum() if "nlp_embedding_json" in df.columns else 0
+    if "nlp_embedding_json" in df.columns:
+        log.info(f"[load] {n_with_nlp:,}/{len(df):,} rows have NLP features")
     return df

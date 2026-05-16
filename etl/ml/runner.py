@@ -21,6 +21,7 @@ import uuid
 from datetime import UTC, datetime
 
 from etl.db import get_conn
+from etl.ml import nlp_features as nlp
 from etl.ml.data import load_fact_data
 from etl.ml.features import FeaturePipeline
 from etl.ml.models import anomaly, engagement, hashtag, impressions, performance, trend
@@ -53,6 +54,18 @@ def run(dry_run: bool = False) -> None:
 
     conn = get_conn()
     try:
+        # ── NLP features (step 8) — populate cache before loading the join ───
+        # Graceful: if torch/transformers aren't installed or the model
+        # download fails, the run continues with NULL NLP columns and the
+        # engagement model degrades to its pre-NLP feature set.
+        try:
+            n_nlp = nlp.score_nlp_features(conn)
+            conn.commit()
+            log.info(f"[nlp] cache refreshed for {n_nlp} posts")
+        except Exception as e:
+            log.warning(f"[nlp] score_nlp_features failed — continuing without NLP: {e}")
+            conn.rollback()
+
         # ── Load ──────────────────────────────────────────────────────────────
         df = load_fact_data(conn)
         if len(df) < MIN_ROWS_TO_TRAIN:

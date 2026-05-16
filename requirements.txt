@@ -28,6 +28,27 @@ shap==0.51.0
 # / community_id / community_size / community_label.
 networkx==3.6.1
 
+# ── NLP — multilingual sentiment + sentence embeddings ────────────────────────
+# Used by etl/ml/nlp_features.py to compute per-post sentiment (3-class) and
+# 384-dim multilingual sentence embeddings (later PCA-reduced to 5 components),
+# all cached into staging.post_nlp_features. Models are downloaded lazily from
+# HuggingFace Hub on first use; ~1 GB total disk after caching.
+#
+# Note: torch is a HEAVY dep (~750 MB CPU wheel). Locally fine. If the Docker
+# image bloat becomes an issue, split these into a `requirements-nlp.txt` and
+# omit from the Airflow image — score_nlp_features() degrades gracefully if
+# the libs are missing.
+torch>=2.10,<3
+# transformers 4.x — pinned below 5.x because 5.0 introduced a regression
+# that misidentifies XLM-R's SentencePiece tokenizer files as tiktoken format
+# and crashes when loading cardiffnlp/twitter-xlm-roberta-base-sentiment.
+# 4.57.x is the last 4.x line; works cleanly with sentence-transformers 5.x.
+transformers>=4.46,<5
+sentence-transformers==5.5.0
+# Required by XLM-R (and other XLM-class) tokenizers — canonical SentencePiece
+# loader, the slow-tokenizer path in transformers 4.x uses this directly.
+sentencepiece==0.2.1
+
 # ── Validation ────────────────────────────────────────────────────────────────
 # Source-boundary validation: fail loud on malformed API payloads at extract
 # time, instead of producing silent drops mid-pipeline. Used in etl/schemas.py.
