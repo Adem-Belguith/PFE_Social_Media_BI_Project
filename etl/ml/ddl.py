@@ -235,6 +235,88 @@ ML_DDL_STATEMENTS = [
         PRIMARY KEY (model_name, model_version, class_label, method, bin_index)
     )
     """,
+    # ── Feature store (Phase 3b.4) ───────────────────────────────────────────
+    # Per-post snapshot of every input feature that went into the model, keyed
+    # by (post_id, feature_set_version). Same version key as the daily ML run's
+    # model_version, so feature -> prediction provenance is a single JOIN.
+    #
+    # Two reasons this exists:
+    #   1. Reproducibility — re-train any model on the exact feature values
+    #      used at any historical point in time without re-running NLP /
+    #      feature engineering. The wide schema makes audit trivial in
+    #      Power BI (no JSONB unwrapping required).
+    #   2. Drift detection — the warehouse.ml_drift_log table queries this
+    #      table for baseline vs current distributions. Wide columns mean
+    #      PSI/KS can be computed per-column in plain SQL.
+    #
+    # Categorical columns are stored as raw strings (NOT one-hot) — one-hot
+    # is a transform artifact, while the raw category is what drifts.
+    # Drift over one-hot would also explode the column count on new categories.
+    """
+    CREATE TABLE IF NOT EXISTS warehouse.features_post (
+        post_id               TEXT NOT NULL,
+        feature_set_version   TEXT NOT NULL,
+        computed_at           TIMESTAMPTZ DEFAULT NOW(),
+        -- Raw categorical (drift via cardinality distribution)
+        platform              TEXT,
+        program               TEXT,
+        category              TEXT,
+        season                TEXT,
+        content_language      TEXT,
+        -- Raw time features (drift via PSI on discrete distributions)
+        published_hour        INTEGER,
+        day_num               INTEGER,
+        is_weekend            BOOLEAN,
+        -- Raw volume features (drift signals platform-level changes)
+        impressions           BIGINT,
+        video_views           BIGINT,
+        -- Raw NLP stats (content-shape drift)
+        text_length           INTEGER,
+        n_hashtags_in_text    INTEGER,
+        n_emojis              INTEGER,
+        n_uppercase_runs      INTEGER,
+        has_question          BOOLEAN,
+        has_exclamation       BOOLEAN,
+        has_url               BOOLEAN,
+        sentiment_score       DOUBLE PRECISION,
+        sentiment_confidence  DOUBLE PRECISION,
+        -- PCA embedding components (semantic drift)
+        emb_pca_0             DOUBLE PRECISION,
+        emb_pca_1             DOUBLE PRECISION,
+        emb_pca_2             DOUBLE PRECISION,
+        emb_pca_3             DOUBLE PRECISION,
+        emb_pca_4             DOUBLE PRECISION,
+        PRIMARY KEY (post_id, feature_set_version)
+    )
+    """,
+    # ── Drift monitoring log (Phase 3b.4) ────────────────────────────────────
+    # One row per (drift_run_id, feature_name). Each daily ML run computes
+    # drift for every monitored feature against the fixed baseline (the FIRST
+    # feature_set_version persisted to features_post). Severity bands per the
+    # standard PSI thresholds: <0.10 stable, 0.10-0.25 minor, >0.25 significant.
+    # Categorical features use chi-square instead of PSI/KS — PSI on a fast-
+    # moving categorical (e.g. program with new shows added) overstates drift
+    # because new categories get binned at zero-baseline.
+    """
+    CREATE TABLE IF NOT EXISTS warehouse.ml_drift_log (
+        drift_run_id          TEXT NOT NULL,        -- UUID per drift check
+        computed_at           TIMESTAMPTZ DEFAULT NOW(),
+        baseline_version      TEXT NOT NULL,        -- features_post.feature_set_version
+        current_version       TEXT NOT NULL,        -- features_post.feature_set_version
+        feature_name          TEXT NOT NULL,
+        feature_type          TEXT NOT NULL,        -- 'numeric' | 'categorical'
+        baseline_n            INTEGER,
+        current_n             INTEGER,
+        psi                   DOUBLE PRECISION,     -- NULL for categorical
+        ks_statistic          DOUBLE PRECISION,     -- NULL for categorical
+        ks_pvalue             DOUBLE PRECISION,     -- NULL for categorical
+        chi2_statistic        DOUBLE PRECISION,     -- NULL for numeric
+        chi2_pvalue           DOUBLE PRECISION,     -- NULL for numeric
+        drift_severity        TEXT,                 -- 'stable' | 'minor' | 'significant'
+        notes                 JSONB,                -- e.g. {"new_categories": [...]}
+        PRIMARY KEY (drift_run_id, feature_name)
+    )
+    """,
 ]
 
 
@@ -350,6 +432,20 @@ ML_MIGRATIONS: list[str] = [
     "ADD COLUMN IF NOT EXISTS community_size INTEGER",
     "ALTER TABLE warehouse.ml_hashtag_performance "
     "ADD COLUMN IF NOT EXISTS community_label TEXT",
+    # ── Drop orphans left over from the pre-Phase-3a monolith ───────────────
+    # warehouse.ml_predictions  — was a single combined predictions table.
+    #   Phase 3a (commits b0a16f0..54e3729) split it into three separate
+    #   tables: ml_engagement_predictions, ml_performance_labels,
+    #   ml_anomaly_flags. The old table was never dropped, so it lingers
+    #   in pgAdmin / Power BI / schema browsers with 0 rows and confuses
+    #   downstream consumers ("why is this table empty?").
+    # warehouse.ml_features     — was a pre-computed feature snapshot table.
+    #   The Phase 3a FeaturePipeline (etl/ml/features.py) computes features
+    #   in-memory on every run; nothing writes to this table anymore.
+    #   Last populated with ~49 stale rows from a long-defunct pipeline.
+    # Both are safe to drop: no code reads from or writes to them.
+    "DROP TABLE IF EXISTS warehouse.ml_predictions",
+    "DROP TABLE IF EXISTS warehouse.ml_features",
 ]
 
 
@@ -365,4 +461,8 @@ ML_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_nlp_features_model  ON staging.post_nlp_features(nlp_model_version)",
     "CREATE INDEX IF NOT EXISTS idx_backtest_model      ON warehouse.ml_backtest_summary(model_version)",
     "CREATE INDEX IF NOT EXISTS idx_backtest_posts_run  ON warehouse.ml_backtest_posts(run_id)",
+    # Phase 3b.4 — feature store + drift log
+    "CREATE INDEX IF NOT EXISTS idx_features_post_version ON warehouse.features_post(feature_set_version)",
+    "CREATE INDEX IF NOT EXISTS idx_drift_log_current     ON warehouse.ml_drift_log(current_version)",
+    "CREATE INDEX IF NOT EXISTS idx_drift_log_severity    ON warehouse.ml_drift_log(drift_severity)",
 ]

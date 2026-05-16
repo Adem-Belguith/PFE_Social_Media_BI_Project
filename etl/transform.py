@@ -487,41 +487,18 @@ STEPS = [
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Post-load data quality assertions
+# Post-load data quality assertions — re-exported for back-compat. The actual
+# definitions live in etl/quality_gate.py so the DAG's quality_gate task and
+# this stage share a single source of truth. Plus an "Unknown city" check
+# kept here because it's transform-stage-specific (warn-only, doesn't block).
 # ─────────────────────────────────────────────────────────────────────────────
-ASSERTIONS = [
-    ("No reach > impressions in fact",
-     "SELECT COUNT(*) FROM warehouse.fact_post_metrics WHERE reach > impressions"),
-    ("No null platform_id in fact",
-     "SELECT COUNT(*) FROM warehouse.fact_post_metrics WHERE platform_id IS NULL"),
-    ("No null program_id in fact",
-     "SELECT COUNT(*) FROM warehouse.fact_post_metrics WHERE program_id IS NULL"),
-    ("No null title in fact",
-     "SELECT COUNT(*) FROM warehouse.fact_post_metrics WHERE title IS NULL OR title = ''"),
-    ("No negative impressions",
-     "SELECT COUNT(*) FROM warehouse.fact_post_metrics WHERE impressions < 0"),
-    ("Fact count matches active staging",
-     """SELECT ABS(
-            (SELECT COUNT(*) FROM warehouse.fact_post_metrics)
-          - (SELECT COUNT(*) FROM staging.raw_posts WHERE is_deleted = FALSE)
-        )"""),
+from etl.quality_gate import WAREHOUSE_ASSERTIONS, assert_clean  # noqa: E402
+
+ASSERTIONS = WAREHOUSE_ASSERTIONS + [
     ("No Unknown city rows (data completeness check — warn only)",
      """SELECT COUNT(*) FROM warehouse.fact_post_metrics f
         JOIN warehouse.dim_city c ON c.city_id = f.city_id
         WHERE c.city_name = 'Unknown'"""),
-    # hashtag fact assertions
-    ("No null hashtag_id in fact_hashtag_performance",
-     "SELECT COUNT(*) FROM warehouse.fact_hashtag_performance WHERE hashtag_id IS NULL"),
-    ("No null platform_id in fact_hashtag_performance",
-     "SELECT COUNT(*) FROM warehouse.fact_hashtag_performance WHERE platform_id IS NULL"),
-    ("No null program_id in fact_hashtag_performance",
-     "SELECT COUNT(*) FROM warehouse.fact_hashtag_performance WHERE program_id IS NULL"),
-    ("No null date_id in fact_hashtag_performance",
-     "SELECT COUNT(*) FROM warehouse.fact_hashtag_performance WHERE date_id IS NULL"),
-    ("No orphan hashtag_id in fact_hashtag_performance",
-     """SELECT COUNT(*) FROM warehouse.fact_hashtag_performance f
-        LEFT JOIN warehouse.dim_hashtag dh ON dh.hashtag_id = f.hashtag_id
-        WHERE dh.hashtag_id IS NULL"""),
 ]
 
 
@@ -550,22 +527,21 @@ def run() -> None:
                 log.info(f"    ✓ {n:,} rows")
             conn.commit()
 
-        # Post-load assertions
-        WARN_ONLY = {"No Unknown city rows (data completeness check — warn only)"}
-        log.info("Running post-load assertions...")
-        all_passed = True
-        for label, query in ASSERTIONS:
-            cur.execute(query)
-            result = cur.fetchone()[0]
-            if label in WARN_ONLY:
-                log.info(f"  [INFO] {label}: {result} posts mapped to Unknown city")
-            else:
-                status = "✓ PASS" if result == 0 else f"✗ FAIL ({result})"
-                log.info(f"  [{status}] {label}")
-                if result != 0:
-                    all_passed = False
-
         cur.close()
+
+        # ── Post-load assertions ──────────────────────────────────────────────
+        # Shared assertion runner from etl/quality_gate.py — same one the
+        # Airflow DAG's quality_gate task calls. Raises on any non-warn-only
+        # failure. The "Unknown city" check is warn-only (info log; doesn't
+        # block) because the COALESCE-to-'Unknown' fallback during dim_city
+        # population is by design.
+        log.info("Running post-load assertions...")
+        warn_only = {"No Unknown city rows (data completeness check — warn only)"}
+        assert_clean(
+            conn, ASSERTIONS,
+            stage_label="Warehouse",
+            warn_only=warn_only,
+        )
 
     except Exception:
         conn.rollback()
@@ -573,16 +549,7 @@ def run() -> None:
     finally:
         conn.close()
 
-    if all_passed:
-        log.info("=== Transform complete — all assertions passed ===")
-    else:
-        # Fail loud — silently producing wrong warehouse data is the worst
-        # possible outcome. Both standalone runs (run_pipeline.py) and the
-        # Airflow quality_gate task surface this failure now.
-        raise RuntimeError(
-            "Warehouse quality gate failed — one or more post-load assertions "
-            "returned non-zero counts. Inspect the [✗ FAIL] log lines above."
-        )
+    log.info("=== Transform complete — all assertions passed ===")
 
 
 if __name__ == "__main__":
