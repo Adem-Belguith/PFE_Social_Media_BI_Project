@@ -159,3 +159,79 @@ def log_model_run(
                     f"[mlflow] log_model failed for {model_name}: "
                     f"{exc.__class__.__name__}: {exc}"
                 )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Registry promotion — "auto-promote if better than @production"
+# ─────────────────────────────────────────────────────────────────────────────
+def promote_if_better(
+    model_name: str,
+    new_version_metric: float,
+    metric_key: str,
+    *,
+    direction: str = "min",
+) -> str:
+    """If the latest version beats the current @production on `metric_key`,
+    move the @production alias to it. Otherwise leave the alias alone.
+
+    direction: "min" — lower is better (MAE, RMSE, Brier, log-loss)
+               "max" — higher is better (F1, accuracy, AUC)
+
+    Returns a one-line summary the caller can log: 'promoted', 'kept' or
+    'no_baseline' (first run, no incumbent to compare against).
+    """
+    configure()
+    registered_name = f"newsroom_{model_name}"
+    from mlflow import MlflowClient
+
+    client = MlflowClient()
+
+    # Latest version of this registered model (just created by log_model)
+    versions = client.search_model_versions(filter_string=f"name='{registered_name}'")
+    if not versions:
+        return "no_versions"
+    versions = sorted(versions, key=lambda v: int(v.version))
+    new_version = versions[-1]
+
+    # Existing @production version, if any
+    try:
+        prod_version = client.get_model_version_by_alias(registered_name, "production")
+        prod_metric_value = client.get_run(prod_version.run_id).data.metrics.get(metric_key)
+    except Exception:
+        prod_version = None
+        prod_metric_value = None
+
+    # First-run-ever case: nothing to compare against; promote unconditionally
+    # so downstream consumers (the API in Phase 4) have a target to query.
+    if prod_version is None or prod_metric_value is None:
+        client.set_registered_model_alias(
+            registered_name, "production", new_version.version
+        )
+        log.info(
+            f"[mlflow] {registered_name} v{new_version.version} -> @production "
+            f"(first version, no baseline)"
+        )
+        return "no_baseline"
+
+    new_better = (
+        new_version_metric < prod_metric_value
+        if direction == "min"
+        else new_version_metric > prod_metric_value
+    )
+    if new_better:
+        client.set_registered_model_alias(
+            registered_name, "production", new_version.version
+        )
+        log.info(
+            f"[mlflow] {registered_name} v{new_version.version} -> @production "
+            f"({metric_key}: {new_version_metric:.4f} beats "
+            f"v{prod_version.version}'s {prod_metric_value:.4f})"
+        )
+        return "promoted"
+
+    log.info(
+        f"[mlflow] {registered_name} v{new_version.version} kept off "
+        f"@production ({metric_key}: {new_version_metric:.4f} vs "
+        f"v{prod_version.version}'s {prod_metric_value:.4f})"
+    )
+    return "kept"

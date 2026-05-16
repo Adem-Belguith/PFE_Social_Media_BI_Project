@@ -201,6 +201,12 @@ def run(dry_run: bool = False) -> None:
                 sklearn_model=eng_base_lgbm,
                 notes=eng_notes,
             )
+            mlflow_setup.promote_if_better(
+                "engagement",
+                new_version_metric=eng_holdout_m["holdout_mae"],
+                metric_key="holdout_mae",
+                direction="min",
+            )
         except Exception as e:
             log.warning(f"[mlflow] engagement log failed: {e}")
 
@@ -223,44 +229,112 @@ def run(dry_run: bool = False) -> None:
             )
             upsert_backtest_posts(conn, backtest_rows)
             conn.commit()
+        imp_run_id = _make_run_id()
+        imp_params = {"model": "RandomForestRegressor", "n_estimators": 200}
+        imp_notes = "Baseline before LightGBM quantile upgrade"
         record_model_run(
-            conn, _make_run_id(), "impressions", model_version,
+            conn, imp_run_id, "impressions", model_version,
             train_n=len(train_df), holdout_n=len(test_df),
             holdout_metrics=imp_holdout_m, train_metrics=imp_train_m,
-            params={"model": "RandomForestRegressor", "n_estimators": 200},
-            notes="Baseline before LightGBM quantile upgrade",
+            params=imp_params,
+            notes=imp_notes,
         )
+        try:
+            mlflow_setup.log_model_run(
+                model_name="impressions",
+                params=imp_params,
+                train_metrics=imp_train_m,
+                holdout_metrics=imp_holdout_m,
+                newsroom_run_id=imp_run_id,
+                model_version=model_version,
+                sklearn_model=imp_model,
+                notes=imp_notes,
+            )
+            mlflow_setup.promote_if_better(
+                "impressions",
+                new_version_metric=imp_holdout_m["holdout_log_mae"],
+                metric_key="holdout_log_mae",
+                direction="min",
+            )
+        except Exception as e:
+            log.warning(f"[mlflow] impressions log failed: {e}")
         upsert_calibration_rows(
             conn, "performance", model_version, perf_reliability
         )
         conn.commit()
+        perf_run_id = _make_run_id()
+        perf_params = {
+            "model": "RF+IsotonicCalibration",
+            "n_estimators": 200,
+            "calibration_method": "isotonic",
+            "calibration_cv": "prefit",
+        }
+        perf_notes = "Phase 3a step 9 — isotonic calibration + reliability diagram."
         record_model_run(
-            conn, _make_run_id(), "performance", model_version,
+            conn, perf_run_id, "performance", model_version,
             train_n=len(train_df), holdout_n=len(test_df),
             holdout_metrics=perf_holdout_m, train_metrics=perf_train_m,
-            params={
-                "model": "RF+IsotonicCalibration",
-                "n_estimators": 200,
-                "calibration_method": "isotonic",
-                "calibration_cv": "prefit",
-            },
-            notes="Phase 3a step 9 — isotonic calibration + reliability diagram.",
+            params=perf_params,
+            notes=perf_notes,
         )
+        try:
+            mlflow_setup.log_model_run(
+                model_name="performance",
+                params=perf_params,
+                train_metrics=perf_train_m,
+                holdout_metrics=perf_holdout_m,
+                newsroom_run_id=perf_run_id,
+                model_version=model_version,
+                sklearn_model=perf_cal,  # the calibrated classifier — what scoring uses
+                notes=perf_notes,
+            )
+            mlflow_setup.promote_if_better(
+                "performance",
+                new_version_metric=perf_holdout_m["holdout_f1_macro"],
+                metric_key="holdout_f1_macro",
+                direction="max",  # higher F1 is better
+            )
+        except Exception as e:
+            log.warning(f"[mlflow] performance log failed: {e}")
+        ano_run_id = _make_run_id()
+        ano_params = {
+            "model": "ResidualBased",
+            "base_model": "engagement_lightgbm_conformal",
+            "z_anomaly": 2.5, "z_data_quality": 5.0,
+        }
+        ano_notes = "Phase 3a step 5 — residual-based with VIRAL/UNDERPERFORMED/DATA_QUALITY."
+        # Flatten cat_counts into top-level metrics so MLflow's numeric-only
+        # metrics store accepts them. Per-category counts make the run easy
+        # to query later: how did the VIRAL count trend across deploys?
+        ano_holdout_m = {
+            "n_anomalies_total": n_anom,
+            **{f"n_{k.lower()}": int(v) for k, v in cat_counts.items()},
+        }
         record_model_run(
-            conn, _make_run_id(), "anomaly", model_version,
+            conn, ano_run_id, "anomaly", model_version,
             train_n=len(train_df), holdout_n=0,
-            holdout_metrics={
-                "n_anomalies_total": n_anom,
-                "category_counts": cat_counts,
-            },
+            holdout_metrics={"n_anomalies_total": n_anom, "category_counts": cat_counts},
             train_metrics=ano_train_m,
-            params={
-                "model": "ResidualBased",
-                "base_model": "engagement_lightgbm_conformal",
-                "z_anomaly": 2.5, "z_data_quality": 5.0,
-            },
-            notes="Phase 3a step 5 — residual-based with VIRAL/UNDERPERFORMED/DATA_QUALITY.",
+            params=ano_params,
+            notes=ano_notes,
         )
+        try:
+            # No sklearn artifact for the anomaly detector (it reuses the
+            # engagement model + a scalar sigma_train). Log params + metrics
+            # + a tag pointing at the engagement run for traceability.
+            mlflow_setup.log_model_run(
+                model_name="anomaly",
+                params=ano_params,
+                train_metrics={**ano_train_m, "sigma_train_value": sigma_train},
+                holdout_metrics=ano_holdout_m,
+                newsroom_run_id=ano_run_id,
+                model_version=model_version,
+                sklearn_model=None,  # nothing to register
+                notes=ano_notes,
+            )
+        except Exception as e:
+            log.warning(f"[mlflow] anomaly log failed: {e}")
+
         conn.commit()
 
         log.info("=== ML pipeline complete — model_runs recorded ===")
