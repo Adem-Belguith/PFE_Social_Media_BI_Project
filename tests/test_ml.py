@@ -631,3 +631,156 @@ class TestRegistryPromotion:
         client = mlflow.MlflowClient()
         prod = client.get_model_version_by_alias("expressfm_toymodel_d", "production")
         assert prod.version == v2
+
+
+class TestBakeoffFramework:
+    """Phase 3b B++: bake-off framework + multi-criteria picker."""
+
+    def _result(self, primary_direction="min", primary_metric="holdout_mae",
+                noise_margin=0.001, latencies=None, mean_metrics=None):
+        """Build a synthetic BakeoffResult for testing rules."""
+        from etl.ml.bakeoff import (
+            AlgorithmResult,
+            BakeoffResult,
+            BakeoffSpec,
+        )
+        latencies = latencies or {"lightgbm": 1.8, "xgboost": 2.1, "histgb": 1.4}
+        mean_metrics = mean_metrics or {
+            "lightgbm": {primary_metric: 0.0220},
+            "xgboost":  {primary_metric: 0.0222},
+            "histgb":   {primary_metric: 0.0240},
+        }
+        spec = BakeoffSpec(
+            model_name="engagement",
+            algorithms=list(mean_metrics.keys()),
+            n_repeats=5,
+            primary_metric=primary_metric,
+            primary_direction=primary_direction,
+            noise_margin=noise_margin,
+            selection_rules=[],
+            config_yaml_key="engagement_algorithm",
+        )
+        per_algo = {
+            a: AlgorithmResult(
+                algorithm=a,
+                per_repeat_metrics=[],
+                mean=m,
+                std={k: 0.0 for k in m},
+                inference_ms_mean=latencies[a],
+                inference_ms_std=0.0,
+            )
+            for a, m in mean_metrics.items()
+        }
+        return BakeoffResult(spec=spec, per_algorithm=per_algo)
+
+    def test_noise_margin_min_drops_far_candidates(self):
+        from etl.ml.bakeoff import NoiseMarginRule
+        result = self._result(noise_margin=0.001)
+        survivors, _ = NoiseMarginRule().apply(
+            ["lightgbm", "xgboost", "histgb"], result
+        )
+        # histgb (0.0240) is way beyond 0.0220 + 0.001 → dropped
+        assert set(survivors) == {"lightgbm", "xgboost"}
+
+    def test_noise_margin_max_direction(self):
+        from etl.ml.bakeoff import NoiseMarginRule
+        # F1-style metric: higher is better
+        result = self._result(
+            primary_direction="max",
+            primary_metric="holdout_f1_macro",
+            noise_margin=0.02,
+            mean_metrics={
+                "rf":   {"holdout_f1_macro": 0.70},
+                "lgbm": {"holdout_f1_macro": 0.71},
+                "xgb":  {"holdout_f1_macro": 0.60},  # well below margin
+            },
+            latencies={"rf": 1.0, "lgbm": 2.0, "xgb": 3.0},
+        )
+        survivors, _ = NoiseMarginRule().apply(["rf", "lgbm", "xgb"], result)
+        assert set(survivors) == {"rf", "lgbm"}
+
+    def test_inference_latency_picks_fastest(self):
+        from etl.ml.bakeoff import InferenceLatencyRule
+        result = self._result()
+        survivors, _ = InferenceLatencyRule().apply(
+            ["lightgbm", "xgboost", "histgb"], result
+        )
+        # histgb at 1.4ms is fastest
+        assert survivors == ["histgb"]
+
+    def test_shap_native_keeps_all_tree_algos(self):
+        from etl.ml.bakeoff import ShapNativeRule
+        result = self._result()
+        survivors, _ = ShapNativeRule().apply(
+            ["lightgbm", "xgboost", "histgb"], result
+        )
+        # all three are tree-based — none dropped
+        assert set(survivors) == {"lightgbm", "xgboost", "histgb"}
+
+    def test_pick_winner_applies_rules_in_order(self):
+        """noise_margin keeps 2; then inference_latency picks 1."""
+        from etl.ml.bakeoff import InferenceLatencyRule, NoiseMarginRule, pick_winner
+        result = self._result(noise_margin=0.001)
+        result.spec.selection_rules.clear()  # frozen dataclass — only safe because list is mutable
+        # Build new spec with rules:
+        from dataclasses import replace
+        result.spec = replace(
+            result.spec,
+            selection_rules=[NoiseMarginRule(), InferenceLatencyRule()],
+        )
+        winner, log_entries = pick_winner(result)
+        # lightgbm + xgboost survive noise margin; xgboost is slower (2.1 vs 1.8)
+        assert winner == "lightgbm"
+        assert len(log_entries) == 2
+
+    def test_pick_winner_stops_early_when_one_survivor(self):
+        from etl.ml.bakeoff import (
+            InferenceLatencyRule,
+            NoiseMarginRule,
+            ShapNativeRule,
+            pick_winner,
+        )
+        # Tiny noise margin → only the absolute best survives
+        result = self._result(noise_margin=0.0001)
+        from dataclasses import replace
+        result.spec = replace(
+            result.spec,
+            selection_rules=[
+                NoiseMarginRule(),
+                ShapNativeRule(),
+                InferenceLatencyRule(),
+            ],
+        )
+        winner, log_entries = pick_winner(result)
+        # lightgbm is alone after noise margin; no other rules run
+        assert winner == "lightgbm"
+        assert len(log_entries) == 1
+
+
+class TestActiveAlgorithmConfig:
+    """Phase 3b B++: config/active_algorithm.yaml round-trip."""
+
+    def test_write_then_load(self, monkeypatch, tmp_path):
+        from etl.ml import bakeoff
+        cfg_path = tmp_path / "active_algorithm.yaml"
+        monkeypatch.setattr(bakeoff, "CONFIG_PATH", cfg_path)
+
+        bakeoff.write_active_algorithm(
+            "engagement_algorithm", "lightgbm",
+            rationale="test rationale",
+        )
+        bakeoff.write_active_algorithm(
+            "performance_algorithm", "random_forest",
+            rationale="another rationale",
+        )
+        loaded = bakeoff.load_active_algorithms()
+        assert loaded["engagement_algorithm"] == "lightgbm"
+        assert loaded["performance_algorithm"] == "random_forest"
+        assert "engagement_algorithm" in loaded["_rationale"]
+        assert "_last_updated" in loaded
+
+    def test_load_missing_returns_empty_dict(self, monkeypatch, tmp_path):
+        from etl.ml import bakeoff
+        cfg_path = tmp_path / "does_not_exist.yaml"
+        monkeypatch.setattr(bakeoff, "CONFIG_PATH", cfg_path)
+        assert bakeoff.load_active_algorithms() == {}

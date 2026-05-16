@@ -58,6 +58,52 @@ def _split_train_calib(train_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     return sorted_df.iloc[:cutoff].copy(), sorted_df.iloc[cutoff:].copy()
 
 
+def _make_estimator(
+    algorithm: str,
+    n_estimators: int = 400,
+    learning_rate: float = 0.05,
+    num_leaves: int = 31,
+    min_child_samples: int = 20,
+    seed: int = 42,
+):
+    """Factory for the bake-off: build a sklearn-API regressor for the named
+    algorithm. All choices are tree-based so SHAP TreeExplainer + MAPIE
+    SplitConformalRegressor work uniformly downstream.
+    """
+    if algorithm == "lightgbm":
+        return LGBMRegressor(
+            n_estimators=n_estimators,
+            learning_rate=learning_rate,
+            num_leaves=num_leaves,
+            min_child_samples=min_child_samples,
+            objective="regression_l1",
+            random_state=seed,
+            verbosity=-1,
+        )
+    if algorithm == "xgboost":
+        from xgboost import XGBRegressor
+        return XGBRegressor(
+            n_estimators=n_estimators,
+            learning_rate=learning_rate,
+            max_depth=6,
+            objective="reg:absoluteerror",  # L1 loss, matches LightGBM choice
+            random_state=seed,
+            verbosity=0,
+            n_jobs=-1,
+        )
+    if algorithm == "histgb":
+        from sklearn.ensemble import HistGradientBoostingRegressor
+        return HistGradientBoostingRegressor(
+            max_iter=n_estimators,
+            learning_rate=learning_rate,
+            loss="absolute_error",
+            random_state=seed,
+        )
+    raise ValueError(
+        f"Unknown algorithm '{algorithm}'. Valid: lightgbm | xgboost | histgb"
+    )
+
+
 def train(
     train_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
@@ -65,7 +111,9 @@ def train(
     learning_rate: float = 0.05,
     num_leaves: int = 31,
     min_child_samples: int = 20,
-) -> tuple[SplitConformalRegressor, LGBMRegressor, dict]:
+    algorithm: str = "lightgbm",
+    seed: int = 42,
+) -> tuple[SplitConformalRegressor, object, dict]:
     """Fit LightGBM on actual_train; conformalize on the held-back calib slice.
 
     Returns
@@ -80,8 +128,8 @@ def train(
     """
     actual_train, calib = _split_train_calib(train_df)
     log.info(
-        f"[engagement] LightGBM on {len(actual_train):,} rows, "
-        f"calibration on {len(calib):,} rows, alpha={CONFORMAL_ALPHA}"
+        f"[engagement] {algorithm} on {len(actual_train):,} rows, "
+        f"calibration on {len(calib):,} rows, alpha={CONFORMAL_ALPHA}, seed={seed}"
     )
 
     X_at = feat_pipe.transform(actual_train)[feat_pipe.all_features].values
@@ -90,16 +138,15 @@ def train(
     X_cal = feat_pipe.transform(calib)[feat_pipe.all_features].values
     y_cal = calib["engagement_rate"].clip(0, 1).values
 
-    base = LGBMRegressor(
+    base = _make_estimator(
+        algorithm,
         n_estimators=n_estimators,
         learning_rate=learning_rate,
         num_leaves=num_leaves,
         min_child_samples=min_child_samples,
-        objective="regression_l1",
-        random_state=42,
-        verbosity=-1,
+        seed=seed,
     )
-    # Fit the LightGBM ourselves so we keep a handle on it for TreeSHAP.
+    # Fit the base estimator ourselves so we keep a handle on it for TreeSHAP.
     # MAPIE's SplitConformalRegressor would also fit it internally but the
     # fitted instance isn't part of its stable public API across versions.
     base.fit(X_at, y_at)

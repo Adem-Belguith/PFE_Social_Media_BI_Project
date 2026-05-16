@@ -21,7 +21,7 @@ import uuid
 from datetime import UTC, datetime
 
 from etl.db import get_conn
-from etl.ml import backtest, mlflow_setup
+from etl.ml import backtest, bakeoff, mlflow_setup
 from etl.ml import nlp_features as nlp
 from etl.ml.data import load_fact_data
 from etl.ml.features import FeaturePipeline
@@ -92,21 +92,37 @@ def run(dry_run: bool = False) -> None:
         # ── Feature pipeline fit ONCE on training data ────────────────────────
         feat_pipe = FeaturePipeline().fit(train_df)
 
-        # ── Model 1: Engagement Rate (LightGBM + Split-Conformal + SHAP) ──────
-        eng_model, eng_base_lgbm, eng_train_m = engagement.train(train_df, feat_pipe)
+        # ── Active algorithm choices (from bake-off, if any) ──────────────────
+        # When `python -m etl.ml.bakeoff --auto-promote-winner` has run,
+        # config/active_algorithm.yaml carries the chosen algorithm per model.
+        # If the file is missing or a key is absent, the model defaults apply
+        # (lightgbm for engagement, random_forest for performance/impressions).
+        active_algos = bakeoff.load_active_algorithms()
+        eng_algo = active_algos.get("engagement_algorithm", "lightgbm")
+        perf_algo = active_algos.get("performance_algorithm", "random_forest")
+        imp_algo = active_algos.get("impressions_algorithm", "random_forest")
+        log.info(
+            f"[runner] active algorithms — engagement={eng_algo}, "
+            f"performance={perf_algo}, impressions={imp_algo}"
+        )
+
+        # ── Model 1: Engagement Rate (Split-Conformal + SHAP, base algo from bake-off) ──
+        eng_model, eng_base_lgbm, eng_train_m = engagement.train(
+            train_df, feat_pipe, algorithm=eng_algo
+        )
         eng_holdout_m = engagement.evaluate(test_df, feat_pipe, eng_model)
         eng_preds = engagement.score_full(
             df, feat_pipe, eng_model, eng_base_lgbm, train_ids, model_version
         )
 
         # ── Model 2: Impression Forecaster ────────────────────────────────────
-        imp_model, imp_train_m = impressions.train(train_df, feat_pipe)
+        imp_model, imp_train_m = impressions.train(train_df, feat_pipe, algorithm=imp_algo)
         imp_holdout_m = impressions.evaluate(test_df, feat_pipe, imp_model)
         imp_grid = impressions.score_grid(df, feat_pipe, imp_model, model_version)
 
-        # ── Model 3: Performance Classifier (RF + isotonic calibration) ──────
+        # ── Model 3: Performance Classifier (calibrated, base algo from bake-off) ──
         perf_cal, perf_raw_rf, perf_train_m, perf_thresholds = performance.train(
-            train_df, feat_pipe
+            train_df, feat_pipe, algorithm=perf_algo
         )
         perf_holdout_m, perf_reliability = performance.evaluate(
             test_df, feat_pipe, perf_cal, perf_raw_rf, perf_thresholds
