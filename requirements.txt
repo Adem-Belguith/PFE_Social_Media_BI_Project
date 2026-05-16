@@ -15,6 +15,11 @@ scikit-learn==1.8.0
 # Gradient boosting — used by the engagement model in etl/ml/models/engagement.py.
 # Outperforms Ridge on tabular features at the project's data size (~2k posts).
 lightgbm==4.6.0
+# XGBoost — second algorithm option for the engagement / performance /
+# impressions models, used in the systematic bake-off (etl/ml/bakeoff.py).
+# Same sklearn-style API as LightGBM; MAPIE / SHAP / CalibratedClassifierCV
+# all accept it without special-casing.
+xgboost>=2,<4
 # Conformal prediction — distribution-free 80% prediction intervals on
 # top of the base regressor. Provides coverage GUARANTEES rather than the
 # point-estimate-as-quantile approximation used previously.

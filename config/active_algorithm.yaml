@@ -1,0 +1,15 @@
+engagement_algorithm: xgboost
+_rationale:
+  engagement_algorithm: '[noise_margin] best holdout_mae=0.0218, margin=0.001, survivors:
+    lightgbm(0.0219), xgboost(0.0218), histgb(0.0223); [shap_native] all tree-based
+    algorithms work with TreeSHAP; no candidates dropped; [inference_latency] latencies:
+    lightgbm=0.02ms, xgboost=0.01ms, histgb=0.06ms -> fastest: xgboost'
+  performance_algorithm: '[noise_margin] best holdout_f1_macro=0.2887, margin=0.05,
+    survivors: random_forest(0.2553), lightgbm(0.2887), xgboost(0.2870); [shap_native]
+    all tree-based algorithms work with TreeSHAP; no candidates dropped; [inference_latency]
+    latencies: random_forest=0.41ms, lightgbm=0.05ms, xgboost=0.04ms -> fastest: xgboost'
+  impressions_algorithm: '[noise_margin] best holdout_log_mae=0.7052, margin=0.02,
+    survivors: random_forest(0.7052)'
+_last_updated: '2026-05-16T12:59:12.564216+00:00'
+performance_algorithm: xgboost
+impressions_algorithm: random_forest

@@ -123,27 +123,127 @@ def _ece(reliability_rows: list[dict]) -> float:
     )
 
 
+class _StringLabelXGB:
+    """Wrap XGBClassifier so it transparently accepts string labels.
+
+    XGBoost requires integer-encoded targets while RandomForest/LightGBM
+    handle strings natively. This wrapper encodes/decodes around fit and
+    predict so the rest of the pipeline (CalibratedClassifierCV, scoring,
+    evaluation) treats all bake-off algorithms identically.
+
+    Implements the sklearn classifier protocol: fit, predict, predict_proba,
+    classes_, plus the 1.x+ `__sklearn_tags__` and `_estimator_type` so
+    CalibratedClassifierCV's internal `is_classifier()` check passes.
+    """
+
+    _estimator_type = "classifier"
+
+    def __init__(self, **xgb_kwargs):
+        from xgboost import XGBClassifier
+        self._inner = XGBClassifier(**xgb_kwargs)
+        self._le = None
+        self._xgb_kwargs = xgb_kwargs
+
+    def fit(self, X, y, **kw):
+        from sklearn.preprocessing import LabelEncoder
+        self._le = LabelEncoder().fit(y)
+        self._inner.fit(X, self._le.transform(y), **kw)
+        return self
+
+    def predict(self, X):
+        return self._le.inverse_transform(self._inner.predict(X))
+
+    def predict_proba(self, X):
+        return self._inner.predict_proba(X)
+
+    @property
+    def classes_(self):
+        return self._le.classes_
+
+    def __sklearn_is_fitted__(self) -> bool:
+        return self._le is not None
+
+    def __sklearn_tags__(self):
+        # Delegate sklearn 1.x+ tags machinery to the wrapped XGBClassifier so
+        # CalibratedClassifierCV / FrozenEstimator / cross_val_predict all see
+        # us as a proper classifier estimator.
+        return self._inner.__sklearn_tags__()
+
+    def get_params(self, deep=True):
+        # Required by sklearn's clone() (which CalibratedClassifierCV uses
+        # internally when cv != "prefit"). Returns the XGB kwargs we were
+        # constructed with so a fresh wrapper can be built.
+        return dict(self._xgb_kwargs)
+
+    def set_params(self, **params):
+        self._xgb_kwargs.update(params)
+        from xgboost import XGBClassifier
+        self._inner = XGBClassifier(**self._xgb_kwargs)
+        return self
+
+
+def _make_estimator(
+    algorithm: str,
+    n_estimators: int = 200,
+    max_depth: int = 8,
+    min_samples_leaf: int = 5,
+    seed: int = 42,
+):
+    """Bake-off factory: sklearn-API classifier for the named algorithm.
+
+    All options support `predict_proba` + accept string labels (via the
+    XGBoost wrapper above) so CalibratedClassifierCV downstream is
+    algorithm-agnostic.
+    """
+    if algorithm == "random_forest":
+        return RandomForestClassifier(
+            n_estimators=n_estimators,
+            max_depth=max_depth,
+            min_samples_leaf=min_samples_leaf,
+            class_weight="balanced",
+            n_jobs=-1,
+            random_state=seed,
+        )
+    if algorithm == "lightgbm":
+        from lightgbm import LGBMClassifier
+        return LGBMClassifier(
+            n_estimators=n_estimators,
+            max_depth=max_depth,
+            min_child_samples=min_samples_leaf,
+            class_weight="balanced",
+            random_state=seed,
+            verbosity=-1,
+            n_jobs=-1,
+        )
+    if algorithm == "xgboost":
+        return _StringLabelXGB(
+            n_estimators=n_estimators,
+            max_depth=max_depth,
+            random_state=seed,
+            verbosity=0,
+            n_jobs=-1,
+        )
+    raise ValueError(
+        f"Unknown algorithm '{algorithm}'. "
+        "Valid: random_forest | lightgbm | xgboost"
+    )
+
+
 def train(
     train_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
     n_estimators: int = 200,
     max_depth: int = 8,
     min_samples_leaf: int = 5,
-) -> tuple[CalibratedClassifierCV, RandomForestClassifier, dict, tuple[float, float]]:
-    """Fit RF on actual_train, isotonic-calibrate on calib slice.
-
-    Returns
-    -------
-    cal_model    : CalibratedClassifierCV — call .predict_proba() for calibrated.
-    raw_rf       : the underlying RandomForestClassifier — for raw_proba.
-    train_metrics: dict including train F1 + sigma indicators.
-    thresholds   : (p33, p66) tier cuts derived from train_df, reused downstream.
-    """
+    algorithm: str = "random_forest",
+    seed: int = 42,
+) -> tuple[CalibratedClassifierCV, object, dict, tuple[float, float]]:
+    """Fit base classifier on actual_train, isotonic-calibrate on calib slice."""
     actual_train, calib = _split_train_calib(train_df)
     p33, p66 = _compute_thresholds(train_df)
     log.info(
-        f"[performance] actual_train={len(actual_train)}, calib={len(calib)}, "
-        f"tier thresholds p33={p33:.4f} p66={p66:.4f}"
+        f"[performance] {algorithm} actual_train={len(actual_train)}, "
+        f"calib={len(calib)}, tier thresholds p33={p33:.4f} p66={p66:.4f}"
     )
 
     X_at = feat_pipe.transform(actual_train)[feat_pipe.all_features].values
@@ -152,13 +252,12 @@ def train(
     X_cal = feat_pipe.transform(calib)[feat_pipe.all_features].values
     y_cal = _label(calib["engagement_rate"].to_numpy(), p33, p66)
 
-    raw_rf = RandomForestClassifier(
+    raw_rf = _make_estimator(
+        algorithm,
         n_estimators=n_estimators,
         max_depth=max_depth,
         min_samples_leaf=min_samples_leaf,
-        class_weight="balanced",
-        n_jobs=-1,
-        random_state=42,
+        seed=seed,
     )
     raw_rf.fit(X_at, y_at)
 

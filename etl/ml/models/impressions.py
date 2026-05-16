@@ -24,27 +24,76 @@ from etl.ml.metrics import regression_metrics
 log = logging.getLogger(__name__)
 
 
+def _make_estimator(
+    algorithm: str,
+    n_estimators: int = 200,
+    max_depth: int = 10,
+    min_samples_leaf: int = 5,
+    seed: int = 42,
+):
+    """Bake-off factory: sklearn-API regressor for the named algorithm.
+
+    NOTE: `score_grid()` below currently uses `model.estimators_` (a
+    RandomForest-specific attribute) to compute per-tree quantile bounds.
+    LightGBM/HistGB don't expose individual estimators in the same shape;
+    if either wins the bake-off we'll need to add a quantile-aware
+    score_grid path. For now the bake-off swaps the base regressor for
+    holdout-metric comparison only.
+    """
+    if algorithm == "random_forest":
+        return RandomForestRegressor(
+            n_estimators=n_estimators,
+            max_depth=max_depth,
+            min_samples_leaf=min_samples_leaf,
+            n_jobs=-1,
+            random_state=seed,
+        )
+    if algorithm == "lightgbm":
+        from lightgbm import LGBMRegressor
+        return LGBMRegressor(
+            n_estimators=n_estimators,
+            max_depth=max_depth,
+            min_child_samples=min_samples_leaf,
+            random_state=seed,
+            verbosity=-1,
+            n_jobs=-1,
+        )
+    if algorithm == "histgb":
+        from sklearn.ensemble import HistGradientBoostingRegressor
+        return HistGradientBoostingRegressor(
+            max_iter=n_estimators,
+            max_depth=max_depth,
+            random_state=seed,
+        )
+    raise ValueError(
+        f"Unknown algorithm '{algorithm}'. "
+        "Valid: random_forest | lightgbm | histgb"
+    )
+
+
 def train(
     train_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
     n_estimators: int = 200,
     max_depth: int = 10,
     min_samples_leaf: int = 5,
-) -> tuple[RandomForestRegressor, dict]:
-    """Fit RandomForest on training set only.
+    algorithm: str = "random_forest",
+    seed: int = 42,
+) -> tuple[object, dict]:
+    """Fit the chosen regressor on training set only.
 
     Target is log1p(impressions). Metadata-only features (no volume columns).
     """
-    log.info(f"[impressions] training RandomForest on {len(train_df):,} rows")
+    log.info(f"[impressions] {algorithm} on {len(train_df):,} rows, seed={seed}")
     X = feat_pipe.transform(train_df)[feat_pipe.metadata_features].values
     y = np.log1p(train_df["impressions"].astype(float).values)
 
-    model = RandomForestRegressor(
+    model = _make_estimator(
+        algorithm,
         n_estimators=n_estimators,
         max_depth=max_depth,
         min_samples_leaf=min_samples_leaf,
-        n_jobs=-1,
-        random_state=42,
+        seed=seed,
     )
     model.fit(X, y)
 
@@ -79,15 +128,19 @@ def evaluate(
 def score_grid(
     full_df: pd.DataFrame,
     feat_pipe: FeaturePipeline,
-    model: RandomForestRegressor,
+    model: object,
     model_version: str,
 ) -> pd.DataFrame:
     """Score every unique (platform, program, day_of_week, published_hour) tuple.
 
     Used by Power BI's "Best time to post" visual. Lower/upper bounds are
-    derived from the 10th/90th percentile of individual tree predictions —
-    a quick approximation of prediction intervals (proper quantile regression
-    forests / conformal intervals replace this in a later commit).
+    derived from per-tree percentile spread when the model exposes its
+    ensemble (`estimators_` attribute — RandomForest only); for boosting
+    models (LightGBM / HistGB) without that attribute, we fall back to a
+    fixed ±30% multiplier around the central prediction so the column
+    still has *some* width and the Power BI ribbon visual renders.
+    Proper quantile bounds on boosting models = future quantile-regression
+    upgrade.
     """
     # Build the grid of unique combinations seen in the data.
     grid = (
@@ -109,10 +162,23 @@ def score_grid(
 
     X = feat_pipe.transform(grid)[feat_pipe.metadata_features].values
 
-    # Per-tree predictions → percentile bounds
-    tree_preds_log = np.array([t.predict(X) for t in model.estimators_])
-    tree_preds = np.expm1(tree_preds_log)
     center = np.expm1(model.predict(X))
+    if hasattr(model, "estimators_"):
+        # RandomForest path: real per-tree percentile spread.
+        tree_preds_log = np.array([t.predict(X) for t in model.estimators_])
+        tree_preds = np.expm1(tree_preds_log)
+        lower = np.percentile(tree_preds, 10, axis=0)
+        upper = np.percentile(tree_preds, 90, axis=0)
+    else:
+        # Boosting path (LightGBM, HistGB): fall back to ±30% fixed band
+        # so the visual still has uncertainty information. Replace with
+        # quantile-regression bounds when score_grid_quantile lands.
+        lower = center * 0.70
+        upper = center * 1.30
+        log.info(
+            f"[impressions] {type(model).__name__} has no .estimators_; "
+            "using ±30% fallback bands for the grid"
+        )
 
     out = pd.DataFrame({
         "platform": grid["platform"].values,
@@ -120,8 +186,8 @@ def score_grid(
         "day_of_week": grid["day_of_week"].values,
         "published_hour": grid["published_hour"].astype(int).values,
         "predicted_impressions": center.clip(0).astype(int),
-        "lower_bound": np.percentile(tree_preds, 10, axis=0).clip(0).astype(int),
-        "upper_bound": np.percentile(tree_preds, 90, axis=0).clip(0).astype(int),
+        "lower_bound": lower.clip(0).astype(int),
+        "upper_bound": upper.clip(0).astype(int),
         "model_version": model_version,
     })
     return out
