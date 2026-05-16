@@ -376,7 +376,65 @@ def print_summary(result: BakeoffResult) -> None:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# CLI
+# Airflow / programmatic entry — one callable that does the full sweep.
+# ─────────────────────────────────────────────────────────────────────────────
+def run_all_bakeoffs(
+    auto_promote: bool = True,
+    mlflow_log: bool = True,
+) -> dict[str, BakeoffResult]:
+    """Entry point for the weekly Airflow DAG (and direct programmatic use).
+
+    Loads fact data, fits the feature pipeline ONCE on the training split,
+    then runs every spec in `bakeoff_specs.ALL_SPECS`. Each model is wrapped
+    in a try/except so one algorithm crash doesn't kill the others — the
+    surviving models still get their winners promoted.
+
+    Returns a dict mapping model_name -> BakeoffResult (or None on failure).
+    """
+    from etl.db import get_conn
+    from etl.ml import bakeoff_specs
+    from etl.ml.data import load_fact_data
+    from etl.ml.features import FeaturePipeline
+    from etl.ml.splits import time_based_split
+
+    log.info("=== Weekly bake-off === loading fact data...")
+    conn = get_conn()
+    try:
+        df = load_fact_data(conn)
+    finally:
+        conn.close()
+
+    train_df, test_df = time_based_split(df, holdout_days=30)
+    feat_pipe = FeaturePipeline().fit(train_df)
+
+    results: dict[str, BakeoffResult | None] = {}
+    for model_name, spec in bakeoff_specs.ALL_SPECS.items():
+        log.info(f"=== Bake-off: {model_name} ===")
+        try:
+            result = run_bakeoff(
+                spec, train_df, test_df, feat_pipe, mlflow_log=mlflow_log
+            )
+            results[model_name] = result
+            print_summary(result)
+            if auto_promote and result.winner:
+                rationale = "; ".join(
+                    f"[{e['rule']}] {e['rationale']}"
+                    for e in result.selection_log
+                )
+                write_active_algorithm(
+                    spec.config_yaml_key, result.winner, rationale
+                )
+        except Exception as exc:
+            log.exception(
+                f"[bakeoff:{model_name}] failed; other models continue: {exc}"
+            )
+            results[model_name] = None
+    return results
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CLI — thin wrapper around run_all_bakeoffs / run_bakeoff so the DAG and
+# the command-line surface share the same logic.
 # ─────────────────────────────────────────────────────────────────────────────
 def main():  # pragma: no cover — CLI entry
     import argparse
@@ -407,36 +465,39 @@ def main():  # pragma: no cover — CLI entry
     )
     args = parser.parse_args()
 
-    target_models = (
-        ["engagement", "performance", "impressions"]
-        if args.model == "all" else [args.model]
-    )
+    # All-models path delegates to run_all_bakeoffs so the CLI and the
+    # weekly DAG share identical orchestration.
+    if args.model == "all":
+        run_all_bakeoffs(
+            auto_promote=args.auto_promote_winner,
+            mlflow_log=not args.no_mlflow,
+        )
+        return 0
+
+    # Single-model path — direct call so the user gets just that result.
     specs = {
         "engagement":  bakeoff_specs.ENGAGEMENT_BAKEOFF,
         "performance": bakeoff_specs.PERFORMANCE_BAKEOFF,
         "impressions": bakeoff_specs.IMPRESSIONS_BAKEOFF,
     }
-
+    spec = specs[args.model]
     log.info("[bakeoff] loading data from warehouse...")
     conn = get_conn()
-    df = load_fact_data(conn)
-    conn.close()
+    try:
+        df = load_fact_data(conn)
+    finally:
+        conn.close()
     train_df, test_df = time_based_split(df, holdout_days=30)
     feat_pipe = FeaturePipeline().fit(train_df)
-
-    for model_name in target_models:
-        spec = specs[model_name]
-        result = run_bakeoff(
-            spec, train_df, test_df, feat_pipe,
-            mlflow_log=not args.no_mlflow,
+    result = run_bakeoff(
+        spec, train_df, test_df, feat_pipe, mlflow_log=not args.no_mlflow
+    )
+    print_summary(result)
+    if args.auto_promote_winner and result.winner:
+        rationale = "; ".join(
+            f"[{e['rule']}] {e['rationale']}" for e in result.selection_log
         )
-        print_summary(result)
-        if args.auto_promote_winner and result.winner:
-            rationale = "; ".join(
-                f"[{e['rule']}] {e['rationale']}" for e in result.selection_log
-            )
-            write_active_algorithm(spec.config_yaml_key, result.winner, rationale)
-
+        write_active_algorithm(spec.config_yaml_key, result.winner, rationale)
     return 0
 
 
