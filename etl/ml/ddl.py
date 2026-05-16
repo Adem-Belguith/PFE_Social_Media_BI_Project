@@ -93,6 +93,8 @@ ML_DDL_STATEMENTS = [
         program                 TEXT,
         forecast_date           DATE,
         predicted_impressions   DOUBLE PRECISION,
+        predicted_lower         DOUBLE PRECISION,  -- Prophet 80% lower band (step 6)
+        predicted_upper         DOUBLE PRECISION,  -- Prophet 80% upper band (step 6)
         trend_direction         TEXT,
         model_version           TEXT,
         scored_at               TIMESTAMPTZ DEFAULT NOW()
@@ -255,6 +257,11 @@ ML_MIGRATIONS: list[str] = [
     # ── ml_engagement_predictions: SHAP top-K features (step 10) ─────────────
     "ALTER TABLE warehouse.ml_engagement_predictions "
     "ADD COLUMN IF NOT EXISTS shap_top_features JSONB",
+    # ── ml_trend_forecast: Prophet prediction intervals (step 6) ─────────────
+    "ALTER TABLE warehouse.ml_trend_forecast "
+    "ADD COLUMN IF NOT EXISTS predicted_lower DOUBLE PRECISION",
+    "ALTER TABLE warehouse.ml_trend_forecast "
+    "ADD COLUMN IF NOT EXISTS predicted_upper DOUBLE PRECISION",
     # ── ml_performance_labels: + split column, composite PK ──────────────────
     _MIGRATION_COMPOSITE_PK_TEMPLATE.format(
         table="ml_performance_labels",
