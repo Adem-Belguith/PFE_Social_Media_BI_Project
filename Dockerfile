@@ -25,6 +25,15 @@ COPY --chown=airflow:airflow requirements.txt /opt/airflow/
 RUN mkdir -p /opt/airflow/project/data /opt/airflow/project/reports
 
 # ── Install Python dependencies ────────────────────────────────────────────
+# CPU-only torch FIRST, from PyTorch's wheel index. PyPI's default Linux torch
+# wheel ships with ~1 GB of CUDA libraries we never use (the airflow image
+# runs on CPU). Pre-installing the CPU build means pip skips the heavy
+# version when it processes requirements.txt — image stays ~1.5 GB instead
+# of ~6 GB. To re-enable GPU, drop this RUN line and let requirements.txt
+# resolve torch from PyPI directly.
+RUN pip install --no-cache-dir \
+    --index-url https://download.pytorch.org/whl/cpu \
+    "torch>=2.10,<3"
 RUN pip install --no-cache-dir -r /opt/airflow/requirements.txt
 
 # ── Set environment variables ──────────────────────────────────────────────
