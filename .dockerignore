@@ -1,0 +1,64 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Docker build context exclusions.
+#
+# Without this file `docker build .` ships ~5 GB of local virtualenv +
+# MLflow artifacts + Airflow logs to the daemon every build. With it, only
+# the lean project sources travel across — multi-minute → multi-second
+# context upload for incremental builds.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Local virtualenv (huge — pyc, wheels, torch, transformers, etc.)
+.venv/
+venv/
+env/
+ENV/
+
+# Runtime / generated state
+reports/
+logs/
+mlruns/
+mlartifacts/
+*.log
+
+# Docker-managed volumes accidentally bind-mounted
+airflow_db_data/
+newsroom_db_data/
+mlflow_db/
+mlflow_artifacts/
+
+# Caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Local secrets (never ship into an image)
+.env
+.env.local
+.env.*.local
+
+# Git + IDE
+.git/
+.github/
+.gitignore
+.vscode/
+.idea/
+.claude/
+
+# Power BI artifact — not needed at runtime
+DashboardPFE.pbix
+
+# Tests aren't needed in the production image (run them in CI)
+tests/
+pytest.ini
+pyproject.toml
+
+# Markdown / docs
+*.md
+docs/
+
+# Temp files
+*.swp
+*.tmp
+.git_commit_msg.tmp

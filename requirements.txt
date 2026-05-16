@@ -7,7 +7,10 @@ psycopg2-binary==2.9.11
 
 # ── Data / ML ─────────────────────────────────────────────────────────────────
 numpy==2.4.4
-pandas==3.0.2
+# pandas pinned below 3 because mlflow 3.12.0 still requires pandas<3
+# (the rest of the stack — numpy 2, lightgbm, prophet, scikit-learn —
+# works equally on 2.x and 3.x). Re-pin to 3.x once mlflow adds support.
+pandas>=2.3,<3
 scikit-learn==1.8.0
 # Gradient boosting — used by the engagement model in etl/ml/models/engagement.py.
 # Outperforms Ridge on tabular features at the project's data size (~2k posts).

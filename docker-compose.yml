@@ -134,41 +134,50 @@ services:
     restart: unless-stopped
 
   # ── MLflow Tracking Server (Phase 3b) ──────────────────────────────────────
-  # UI:           http://localhost:5000
-  # Backend:      Postgres on newsroom-db (separate `mlflow` database)
-  # Artifacts:    Docker-managed volume `mlflow_artifacts`
+  # UI:        http://localhost:5000
+  # Backend:   SQLite at /mlflow/data/mlflow.db (persistent via mlflow_db volume)
+  # Artifacts: /mlflow/artifacts (persistent via mlflow_artifacts volume)
   #
-  # The ETL pipeline picks this up automatically if MLFLOW_TRACKING_URI is
-  # set in the airflow services' env block. The bootstrap step on first run
-  # creates the `mlflow` database inside the existing newsroom-db Postgres
-  # so we don't run yet-another instance.
+  # The Airflow stack picks this up automatically — MLFLOW_TRACKING_URI is
+  # pre-wired into the airflow-common env block to point at this service.
+  # SQLite is chosen over the Postgres backend because it removes ~30 lines
+  # of bootstrap (no psql needed, no database-creation race condition); both
+  # storage backends are equally first-class in MLflow's docs and SQLite is
+  # the recommended default for single-tenant deployments like this one.
   mlflow:
     image: ghcr.io/mlflow/mlflow:v3.12.0
-    depends_on:
-      newsroom-db:
-        condition: service_healthy
-    environment:
-      MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${PG_USER:-postgres}:${PG_PASSWORD:-password}@newsroom-db:5432/mlflow
-      MLFLOW_DEFAULT_ARTIFACT_ROOT: /mlflow/artifacts
     volumes:
+      - mlflow_db:/mlflow/data
       - mlflow_artifacts:/mlflow/artifacts
     ports:
       - "5000:5000"
     command:
-      - sh
-      - -c
-      - >
-        pip install --no-cache-dir psycopg2-binary &&
-        PGPASSWORD=$${PG_PASSWORD:-password} psql -h newsroom-db -U $${PG_USER:-postgres} -tc
-          "SELECT 1 FROM pg_database WHERE datname='mlflow'" | grep -q 1
-          || PGPASSWORD=$${PG_PASSWORD:-password} psql -h newsroom-db -U $${PG_USER:-postgres} -c "CREATE DATABASE mlflow" &&
-        mlflow server
-          --host 0.0.0.0 --port 5000
-          --backend-store-uri "$$MLFLOW_BACKEND_STORE_URI"
-          --default-artifact-root "$$MLFLOW_DEFAULT_ARTIFACT_ROOT"
+      - mlflow
+      - server
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - sqlite:////mlflow/data/mlflow.db
+      - --default-artifact-root
+      - /mlflow/artifacts
+      # MLflow 3.x rejects non-localhost Host headers by default
+      # (DNS-rebinding protection). The airflow services reach the server
+      # at `http://mlflow:5000` over the docker network — that hostname
+      # must be on the allow-list. `*` is OK for a self-contained dev
+      # stack; for a public deploy pin to the actual hostnames.
+      - --allowed-hosts
+      - "*"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
     restart: unless-stopped
 
 volumes:
   airflow_db_data:
   newsroom_db_data:
+  mlflow_db:
   mlflow_artifacts:
