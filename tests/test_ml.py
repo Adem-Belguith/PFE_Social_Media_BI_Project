@@ -489,3 +489,47 @@ class TestBacktestHelpers:
         )
         assert n == 0
         assert np.isnan(median)
+
+
+class TestMlflowSetup:
+    """Phase 3b.1: MLflow tracking helpers (no server required)."""
+
+    def test_configure_falls_back_to_local_store(self, monkeypatch, tmp_path):
+        """Without MLFLOW_TRACKING_URI, configure() should pick the
+        project-local mlruns/ directory."""
+        monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+        monkeypatch.delenv("MLFLOW_EXPERIMENT_NAME", raising=False)
+        from etl.ml import mlflow_setup
+        uri = mlflow_setup.configure()
+        # The default-path encoder yields a file:// URI rooted at the project.
+        assert uri.startswith("file://")
+        assert "mlruns" in uri
+
+    def test_configure_honours_env_override(self, monkeypatch, tmp_path):
+        """Setting MLFLOW_TRACKING_URI must take precedence."""
+        override = "file:///tmp/custom_mlruns"
+        monkeypatch.setenv("MLFLOW_TRACKING_URI", override)
+        from etl.ml import mlflow_setup
+        uri = mlflow_setup.configure()
+        assert uri == override
+
+    def test_start_run_tags_newsroom_run_id(self, monkeypatch, tmp_path):
+        """start_run should attach our standard tag set."""
+        monkeypatch.setenv("MLFLOW_TRACKING_URI", tmp_path.as_uri())
+        monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "test-tagging")
+        # Suppress benign git-not-on-PATH warning from MLflow.
+        monkeypatch.setenv("GIT_PYTHON_REFRESH", "quiet")
+        import mlflow
+
+        from etl.ml import mlflow_setup
+        with mlflow_setup.start_run("test", newsroom_run_id="ABC123",
+                                    model_version="v_test"):
+            run_id = mlflow.active_run().info.run_id
+        # Re-fetch the run *after* close — Run.data is a snapshot taken at
+        # construction time, so tags set inside the context aren't visible
+        # via the original handle. mlflow.get_run() returns the current state.
+        fresh = mlflow.get_run(run_id)
+        tags = fresh.data.tags
+        assert tags.get("newsroom_run_id") == "ABC123"
+        assert tags.get("model_version") == "v_test"
+        assert tags.get("team") == "newsroom"

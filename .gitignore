@@ -55,6 +55,12 @@ dump.sql
 # These are run artifacts, like logs; the database holds the same data.
 reports/
 
+# MLflow local file-store (Phase 3b). When MLFLOW_TRACKING_URI is unset
+# the pipeline writes runs + artifacts here. Same logic as reports/:
+# valuable while debugging, useless to commit.
+mlruns/
+mlartifacts/
+
 # Pytest / Ruff caches
 .pytest_cache/
 .ruff_cache/
