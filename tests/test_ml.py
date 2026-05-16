@@ -533,3 +533,101 @@ class TestMlflowSetup:
         assert tags.get("expressfm_run_id") == "ABC123"
         assert tags.get("model_version") == "v_test"
         assert tags.get("team") == "express-fm"
+
+
+class TestRegistryPromotion:
+    """Phase 3b.2: promote_if_better registry alias logic.
+
+    Uses a SQLite-backed file store so model registry features work
+    (they don't on the pure file-system tracking store).
+    """
+
+    @pytest.fixture
+    def mlflow_env(self, monkeypatch, tmp_path):
+        """Spin up an isolated MLflow store + experiment per test."""
+        db_path = tmp_path / "mlflow.db"
+        monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{db_path}")
+        monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "test-promotion")
+        monkeypatch.setenv("GIT_PYTHON_REFRESH", "quiet")
+        from etl.ml import mlflow_setup
+        mlflow_setup.configure()
+        return mlflow_setup
+
+    def _seed_model_version(self, model_name: str, metric_key: str, metric_value: float):
+        """Create a registered-model version with a single logged metric."""
+        import mlflow
+        from mlflow import sklearn as mlflow_sklearn
+        from sklearn.linear_model import LinearRegression
+
+        from etl.ml import mlflow_setup
+        registered_name = f"expressfm_{model_name}"
+        with mlflow_setup.start_run(model_name):
+            mlflow.log_metric(metric_key, metric_value)
+            m = LinearRegression()
+            m.coef_ = np.array([1.0])
+            m.intercept_ = 0.0
+            mlflow_sklearn.log_model(
+                m, name=model_name, registered_model_name=registered_name
+            )
+        client = mlflow.MlflowClient()
+        versions = client.search_model_versions(
+            filter_string=f"name='{registered_name}'"
+        )
+        return sorted(versions, key=lambda v: int(v.version))[-1].version
+
+    def test_first_version_promoted_with_no_baseline(self, mlflow_env):
+        v = self._seed_model_version("toymodel_a", "holdout_mae", 0.05)
+        result = mlflow_env.promote_if_better(
+            "toymodel_a", new_version_metric=0.05,
+            metric_key="holdout_mae", direction="min",
+        )
+        assert result == "no_baseline"
+        import mlflow
+        client = mlflow.MlflowClient()
+        prod = client.get_model_version_by_alias("expressfm_toymodel_a", "production")
+        assert prod.version == v
+
+    def test_better_min_metric_gets_promoted(self, mlflow_env):
+        self._seed_model_version("toymodel_b", "holdout_mae", 0.05)
+        mlflow_env.promote_if_better(
+            "toymodel_b", 0.05, "holdout_mae", direction="min",
+        )
+        v2 = self._seed_model_version("toymodel_b", "holdout_mae", 0.03)
+        result = mlflow_env.promote_if_better(
+            "toymodel_b", 0.03, "holdout_mae", direction="min",
+        )
+        assert result == "promoted"
+        import mlflow
+        client = mlflow.MlflowClient()
+        prod = client.get_model_version_by_alias("expressfm_toymodel_b", "production")
+        assert prod.version == v2
+
+    def test_worse_min_metric_kept(self, mlflow_env):
+        v1 = self._seed_model_version("toymodel_c", "holdout_mae", 0.03)
+        mlflow_env.promote_if_better(
+            "toymodel_c", 0.03, "holdout_mae", direction="min",
+        )
+        self._seed_model_version("toymodel_c", "holdout_mae", 0.05)
+        result = mlflow_env.promote_if_better(
+            "toymodel_c", 0.05, "holdout_mae", direction="min",
+        )
+        assert result == "kept"
+        import mlflow
+        client = mlflow.MlflowClient()
+        prod = client.get_model_version_by_alias("expressfm_toymodel_c", "production")
+        assert prod.version == v1
+
+    def test_better_max_metric_gets_promoted(self, mlflow_env):
+        self._seed_model_version("toymodel_d", "holdout_f1_macro", 0.65)
+        mlflow_env.promote_if_better(
+            "toymodel_d", 0.65, "holdout_f1_macro", direction="max",
+        )
+        v2 = self._seed_model_version("toymodel_d", "holdout_f1_macro", 0.78)
+        result = mlflow_env.promote_if_better(
+            "toymodel_d", 0.78, "holdout_f1_macro", direction="max",
+        )
+        assert result == "promoted"
+        import mlflow
+        client = mlflow.MlflowClient()
+        prod = client.get_model_version_by_alias("expressfm_toymodel_d", "production")
+        assert prod.version == v2
