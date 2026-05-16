@@ -160,7 +160,15 @@ services:
       - "5000"
       - --backend-store-uri
       - sqlite:////mlflow/data/mlflow.db
-      - --default-artifact-root
+      # Serve artifact uploads through the REST API (mlflow-artifacts:/ URI).
+      # Without --serve-artifacts, the server hands clients a local
+      # filesystem path as artifact_uri; clients then try to write to that
+      # path on THEIR filesystem (e.g. the airflow container), which doesn't
+      # exist — model logging silently fails with status=FAILED.
+      # With --serve-artifacts, clients upload via HTTP and the server
+      # writes to --artifacts-destination on its OWN filesystem (volume).
+      - --serve-artifacts
+      - --artifacts-destination
       - /mlflow/artifacts
       # MLflow 3.x rejects non-localhost Host headers by default
       # (DNS-rebinding protection). The airflow services reach the server
