@@ -173,6 +173,48 @@ ML_DDL_STATEMENTS = [
         computed_at          TIMESTAMPTZ DEFAULT NOW()
     )
     """,
+    # ── Counterfactual recommendation backtest (step 11) ─────────────────────
+    # One row per (model_version, run_id) summarising the analysis.
+    # Aggregates a per-post lift table that lives in ml_backtest_posts.
+    """
+    CREATE TABLE IF NOT EXISTS warehouse.ml_backtest_summary (
+        run_id                    TEXT NOT NULL,
+        model_version             TEXT NOT NULL,
+        n_holdout_posts           INTEGER,
+        n_with_recommendation     INTEGER,
+        n_with_matched_cohort     INTEGER,
+        median_actual_er          DOUBLE PRECISION,
+        median_counterfactual_er  DOUBLE PRECISION,
+        lift_pp_median            DOUBLE PRECISION,
+        lift_pp_p025              DOUBLE PRECISION,
+        lift_pp_p975              DOUBLE PRECISION,
+        analysis_notes            TEXT,
+        scored_at                 TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (run_id)
+    )
+    """,
+    # Per-post detail for drill-through in Power BI.
+    """
+    CREATE TABLE IF NOT EXISTS warehouse.ml_backtest_posts (
+        run_id                          TEXT NOT NULL,
+        model_version                   TEXT NOT NULL,
+        post_id                         TEXT NOT NULL,
+        platform                        TEXT,
+        program                         TEXT,
+        published_date                  DATE,
+        actual_day                      TEXT,
+        actual_hour                     INTEGER,
+        actual_er                       DOUBLE PRECISION,
+        recommended_day                 TEXT,
+        recommended_hour                INTEGER,
+        predicted_er_at_recommended     DOUBLE PRECISION,
+        counterfactual_er               DOUBLE PRECISION,
+        lift_pp                         DOUBLE PRECISION,
+        n_matched_cohort                INTEGER,
+        scored_at                       TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (run_id, post_id)
+    )
+    """,
     # ── Reliability diagram data (step 9) ────────────────────────────────────
     # One row per (model, version, class, bin, method). Power BI plots
     # bin_mean_predicted on X, bin_empirical_freq on Y; perfect calibration
@@ -321,4 +363,6 @@ ML_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_ml_calib_model      ON warehouse.ml_calibration(model_name, model_version)",
     "CREATE INDEX IF NOT EXISTS idx_nlp_features_hash   ON staging.post_nlp_features(text_hash)",
     "CREATE INDEX IF NOT EXISTS idx_nlp_features_model  ON staging.post_nlp_features(nlp_model_version)",
+    "CREATE INDEX IF NOT EXISTS idx_backtest_model      ON warehouse.ml_backtest_summary(model_version)",
+    "CREATE INDEX IF NOT EXISTS idx_backtest_posts_run  ON warehouse.ml_backtest_posts(run_id)",
 ]
