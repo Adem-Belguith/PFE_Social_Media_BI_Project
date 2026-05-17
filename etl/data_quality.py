@@ -695,6 +695,36 @@ def clean_and_validate(
     # ── Dataset-level passes (10) ─────────────────────────────────────────────
     stage2 = pass_outlier_detection(stage1, report)
 
+    # ── Post-outlier consistency rescue ──────────────────────────────────────
+    # pass_outlier_detection caps individual metrics independently to per-
+    # platform IQR fences. That breaks the `reach <= impressions` and
+    # `video_views <= impressions` invariants whenever impressions gets
+    # clamped down but the other field doesn't (or vice versa). Real-data
+    # corollary: a viral YouTube video with reach = 5M and impressions = 7M
+    # can get impressions capped to 1M while reach stays at 5M, leaving
+    # reach > impressions in the warehouse — which the warehouse quality
+    # gate (etl/quality_gate.py:WAREHOUSE_ASSERTIONS) hard-fails on.
+    # Re-applying the invariants here is cheap and idempotent.
+    rescued = 0
+    for r in stage2:
+        m = r.get("metrics") or {}
+        if m.get("reach", 0) > m.get("impressions", 0):
+            m["reach"] = m["impressions"]
+            r.setdefault("quality_flags", []).append("reach_re_capped_post_outlier")
+            report.record(r["post_id"], "logical_checks", "reach",
+                          ">impressions", m["impressions"], "CAPPED")
+            rescued += 1
+        if m.get("video_views", 0) > m.get("impressions", 0):
+            m["video_views"] = m["impressions"]
+            r.setdefault("quality_flags", []).append("video_views_re_capped_post_outlier")
+            report.record(r["post_id"], "logical_checks", "video_views",
+                          ">impressions", m["impressions"], "CAPPED")
+    if rescued:
+        log.info(
+            f"  [consistency rescue] re-capped reach > impressions on "
+            f"{rescued:,} records after outlier detection"
+        )
+
     # FIX: CSV cross-validation now runs AFTER outlier capping so that the
     # totals being compared (e.g. SUM of impressions) match the values that
     # will actually land in the warehouse. Previously it ran on stage1 which

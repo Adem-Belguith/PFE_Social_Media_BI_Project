@@ -234,6 +234,15 @@ def run(dry_run: bool = False) -> None:
                 expressfm_run_id=run_id_eng,
                 model_version=model_version,
                 sklearn_model=eng_base_lgbm,
+                # Phase 4 prereq: ship feat_pipe + the conformal wrapper as
+                # extra artifacts so the FastAPI service can transform a
+                # draft post into the model's feature matrix AND emit the
+                # distribution-free 80% prediction interval. The registered
+                # model itself is the base estimator for TreeSHAP attribution.
+                extra_artifacts={
+                    "feature_pipeline": feat_pipe,
+                    "conformal_model": eng_model,
+                },
                 notes=eng_notes,
             )
             mlflow_setup.promote_if_better(

@@ -1,0 +1,59 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Express FM × EY — Next.js inference demo (Phase 4)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Multi-stage build:
+#   1. deps     — npm install (cached on package*.json changes only)
+#   2. builder  — next build → .next/standalone bundle
+#   3. runner   — slim runtime image (~150 MB) containing only the standalone
+#                 server + minimal node_modules subset
+#
+# next.config.mjs sets output: "standalone" so step 3 is trivial — Next.js
+# emits the only files needed (~70% smaller than copying the whole project).
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Stage 1: deps ──────────────────────────────────────────────────────────
+FROM node:20-alpine AS deps
+WORKDIR /opt/web
+COPY app/web/package.json app/web/package-lock.json* ./
+# Use npm ci when a lockfile is present (reproducible). Falls back to
+# `npm install` for the first build before a lockfile is committed.
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+# ── Stage 2: builder ───────────────────────────────────────────────────────
+FROM node:20-alpine AS builder
+WORKDIR /opt/web
+COPY --from=deps /opt/web/node_modules ./node_modules
+COPY app/web/ ./
+# The API URL the browser hits — bakes into the static bundle. Override
+# at compose time if the API is exposed on a different host/port.
+ARG NEXT_PUBLIC_API_URL=http://localhost:8001
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+RUN npm run build
+
+# ── Stage 3: runner ────────────────────────────────────────────────────────
+FROM node:20-alpine AS runner
+WORKDIR /opt/web
+
+ENV NODE_ENV=production \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+
+# Non-root user for runtime.
+RUN addgroup --system --gid 1001 nodejs \
+    && adduser --system --uid 1001 nextjs
+
+# Standalone output — copy only what the server needs.
+COPY --from=builder --chown=nextjs:nodejs /opt/web/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /opt/web/.next/static ./.next/static
+# No public/ folder needed for the MVP — Next.js gracefully handles its
+# absence at request time. Re-add a `COPY public ./public` line here if
+# you later add static assets (e.g. an EY logo SVG).
+
+USER nextjs
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD wget --quiet --tries=1 --spider http://127.0.0.1:3000 || exit 1
+
+CMD ["node", "server.js"]
