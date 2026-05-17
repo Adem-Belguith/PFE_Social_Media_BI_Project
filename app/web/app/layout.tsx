@@ -35,6 +35,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/" className="hover:text-ey-yellow transition-colors">
                 Score
               </Link>
+              <Link href="/recommend" className="hover:text-ey-yellow transition-colors">
+                Best slot
+              </Link>
               <Link
                 href="http://localhost:5000"
                 target="_blank"
