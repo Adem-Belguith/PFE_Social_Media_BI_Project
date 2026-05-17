@@ -118,11 +118,48 @@ def _entry_to_dict(entry: Any, source_name: str) -> dict:
     }
 
 
+# Selector candidates used across Tunisian news sites + WordPress themes.
+# We probe all of them and pick the one with the MOST extracted text — the
+# previous strategy ("first match wins") broke whenever a wrapping
+# <article> element existed but contained zero paragraphs (the actual
+# body lived under a deeper .entry-content). The new strategy is more
+# defensive but still O(N) selectors per call.
+_BODY_SELECTORS: tuple[str, ...] = (
+    ".entry-content",           # WordPress default (Business News, Webdo, Kapitalis variants)
+    ".article-content",
+    ".post-content",
+    ".td-post-content",          # TagDiv WordPress theme (Kapitalis)
+    ".article-body",
+    ".article__body",
+    "[itemprop='articleBody']",  # schema.org markup
+    ".single-post-content",
+    ".story-body",
+    "article",
+    "main",
+)
+
+# Minimum extracted-text length under which we declare a selector "didn't
+# find the body" and try the next candidate. Tunisian articles are
+# typically 400-3000 chars; under 200 is almost certainly a sidebar.
+_MIN_BODY_CHARS = 250
+
+
 async def fetch_article_body(url: str) -> str:
-    """Pull the full article body from its URL. Tries common content
-    selectors used by the supported Tunisian publications, falls back to
-    body-wide paragraph extraction. Caps at 4 KB so the LLM prompt stays
-    bounded regardless of article length.
+    """Pull the full article body from its URL.
+
+    Strategy:
+      1. Try each known content selector; SCORE by paragraph text length
+      2. Pick the selector that yielded the most text (>= _MIN_BODY_CHARS)
+      3. Fall back to all-paragraphs-in-body if nothing scored above the
+         threshold (covers obscure WordPress themes)
+      4. Return "" if even the fallback comes up empty (the site is
+         likely JavaScript-rendered — common for Mosaïque FM)
+
+    The Studio page handles "" gracefully — Gemini generates drafts from
+    the title alone, with a slight quality reduction.
+
+    Caps at 4 KB so the LLM prompt stays bounded regardless of article
+    length.
     """
     try:
         async with httpx.AsyncClient(
@@ -137,27 +174,43 @@ async def fetch_article_body(url: str) -> str:
 
     try:
         soup = BeautifulSoup(resp.text, "lxml")
-        for tag in soup(["script", "style", "noscript"]):
+        for tag in soup(["script", "style", "noscript", "iframe", "footer", "nav", "aside"]):
             tag.decompose()
 
-        article = None
-        for selector in [
-            "article", ".article-content", ".post-content",
-            ".entry-content", "main",
-        ]:
-            article = soup.select_one(selector)
-            if article:
-                break
-        if not article:
-            article = soup.body or soup
+        # Score each candidate selector by total text harvested.
+        best_text = ""
+        for selector in _BODY_SELECTORS:
+            node = soup.select_one(selector)
+            if not node:
+                continue
+            paragraphs = [
+                p.get_text(strip=True)
+                for p in node.find_all("p")
+                if p.get_text(strip=True)
+            ]
+            text = re.sub(r"\s+", " ", " ".join(paragraphs)).strip()
+            if len(text) > len(best_text):
+                best_text = text
 
-        paragraphs = [
-            p.get_text(strip=True)
-            for p in article.find_all("p")
-            if p.get_text(strip=True)
-        ]
-        text = re.sub(r"\s+", " ", " ".join(paragraphs)).strip()
-        return text[:4000]
+        # Fallback — all paragraphs in <body> when no selector matched.
+        if len(best_text) < _MIN_BODY_CHARS and soup.body:
+            paragraphs = [
+                p.get_text(strip=True)
+                for p in soup.body.find_all("p")
+                if p.get_text(strip=True)
+            ]
+            fallback = re.sub(r"\s+", " ", " ".join(paragraphs)).strip()
+            if len(fallback) > len(best_text):
+                best_text = fallback
+
+        if len(best_text) < _MIN_BODY_CHARS:
+            log.info(
+                f"[news] article body too short for {url[:80]} "
+                f"({len(best_text)} chars) — likely JS-rendered; returning empty"
+            )
+            return ""
+
+        return best_text[:4000]
     except Exception as exc:
         log.warning(f"[news] article parse failed for {url}: {exc}")
         return ""
