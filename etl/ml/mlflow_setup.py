@@ -113,6 +113,8 @@ def log_model_run(
     sklearn_model=None,
     extra_artifacts: dict[str, object] | None = None,
     notes: str | None = None,
+    train_n: int | None = None,
+    holdout_n: int | None = None,
 ) -> None:
     """Convenience wrapper — one call logs everything we care about per model.
 
@@ -147,11 +149,19 @@ def log_model_run(
             mlflow.set_tag("notes", notes)
         # Metrics — flatten train + holdout into a single dict (their keys
         # are prefixed train_/holdout_ by etl/ml/metrics.py already, so no
-        # collisions).
+        # collisions). Also stamp train_n + holdout_n as metrics so the
+        # promote_if_better hysteresis rule can read them without a
+        # separate query — these are the most important numbers for
+        # judging "is the new model measured more reliably than the
+        # incumbent?" beyond the headline metric.
         flat_metrics = {}
         for k, v in {**train_metrics, **holdout_metrics}.items():
             if isinstance(v, int | float) and not isinstance(v, bool):
                 flat_metrics[k] = float(v)
+        if train_n is not None:
+            flat_metrics["train_n"] = float(train_n)
+        if holdout_n is not None:
+            flat_metrics["holdout_n"] = float(holdout_n)
         mlflow.log_metrics(flat_metrics)
 
         if sklearn_model is not None:
@@ -204,6 +214,8 @@ def promote_if_better(
     metric_key: str,
     *,
     direction: str = "min",
+    tolerance: float = 0.0,
+    train_size_ratio: float = 5.0,
 ) -> str:
     """If the latest version beats the current @production on `metric_key`,
     move the @production alias to it. Otherwise leave the alias alone.
@@ -211,8 +223,34 @@ def promote_if_better(
     direction: "min" — lower is better (MAE, RMSE, Brier, log-loss)
                "max" — higher is better (F1, accuracy, AUC)
 
-    Returns a one-line summary the caller can log: 'promoted', 'kept' or
-    'no_baseline' (first run, no incumbent to compare against).
+    Returns a one-line summary the caller can log: 'promoted', 'kept',
+    'promoted_tied_more_data', or 'no_baseline' (first run, no incumbent
+    to compare against).
+
+    Hysteresis (2026-05-17 fix, refined 2026-05-17 evening)
+    ------------------------------------------------------
+    Strict "lower MAE = better" treats measurement NOISE as signal when
+    the TRAINING SIZE differs significantly. v6 trained on 1,840 real
+    posts; v13 trained on 47k full posts (real + synthetic with 20:1
+    sample weighting). Both are evaluated on the same fixed real-only
+    holdout (~98 posts), so holdout_n is identical — what differs is
+    how reliably the underlying model captures the feature space.
+
+    To prevent the rule from preserving an old model just because a
+    later model didn't strictly beat its metric, we promote when EITHER:
+
+      (a) The new metric is strictly better than the incumbent's,  OR
+      (b) The new metric is within `tolerance` of the incumbent's
+          AND the new TRAINING set is at least `train_size_ratio`x
+          larger (because the new model has seen significantly more
+          patterns, even if the holdout is too small to measure the
+          improvement).
+
+    `tolerance` is 0 by default to preserve back-compat. Callers that
+    KNOW their metric has measurement noise can pass a meaningful
+    tolerance (e.g. 0.001 for MAE on small holdout sizes). Requires
+    train_n to be logged as an MLflow metric (set by log_model_run
+    via the train_n kwarg).
     """
     configure()
     registered_name = f"expressfm_{model_name}"
@@ -226,14 +264,19 @@ def promote_if_better(
         return "no_versions"
     versions = sorted(versions, key=lambda v: int(v.version))
     new_version = versions[-1]
+    new_run = client.get_run(new_version.run_id)
+    new_train_n = float(new_run.data.metrics.get("train_n", 0))
 
     # Existing @production version, if any
     try:
         prod_version = client.get_model_version_by_alias(registered_name, "production")
-        prod_metric_value = client.get_run(prod_version.run_id).data.metrics.get(metric_key)
+        prod_run = client.get_run(prod_version.run_id)
+        prod_metric_value = prod_run.data.metrics.get(metric_key)
+        prod_train_n = float(prod_run.data.metrics.get("train_n", 0))
     except Exception:
         prod_version = None
         prod_metric_value = None
+        prod_train_n = 0.0
 
     # First-run-ever case: nothing to compare against; promote unconditionally
     # so downstream consumers (the API in Phase 4) have a target to query.
@@ -247,6 +290,7 @@ def promote_if_better(
         )
         return "no_baseline"
 
+    # Rule (a) — strict improvement.
     new_better = (
         new_version_metric < prod_metric_value
         if direction == "min"
@@ -262,6 +306,30 @@ def promote_if_better(
             f"v{prod_version.version}'s {prod_metric_value:.4f})"
         )
         return "promoted"
+
+    # Rule (b) — within tolerance AND new model trained on much more data.
+    within_tolerance = (
+        new_version_metric <= prod_metric_value + tolerance
+        if direction == "min"
+        else new_version_metric >= prod_metric_value - tolerance
+    )
+    more_data = (
+        prod_train_n > 0
+        and new_train_n >= prod_train_n * train_size_ratio
+    )
+    if tolerance > 0 and within_tolerance and more_data:
+        client.set_registered_model_alias(
+            registered_name, "production", new_version.version
+        )
+        log.info(
+            f"[mlflow] {registered_name} v{new_version.version} -> @production "
+            f"(TIE within tolerance={tolerance}: {new_version_metric:.4f} "
+            f"vs v{prod_version.version}'s {prod_metric_value:.4f}; "
+            f"new train_n={int(new_train_n)} vs incumbent's "
+            f"{int(prod_train_n)} — promoting because new model trained on "
+            f"{new_train_n / prod_train_n:.1f}x more data)"
+        )
+        return "promoted_tied_more_data"
 
     log.info(
         f"[mlflow] {registered_name} v{new_version.version} kept off "

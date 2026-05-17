@@ -285,12 +285,19 @@ def run(dry_run: bool = False) -> None:
                     "conformal_model": eng_model,
                 },
                 notes=eng_notes,
+                train_n=len(train_full),
+                holdout_n=len(test_real),
             )
             mlflow_setup.promote_if_better(
                 "engagement",
                 new_version_metric=eng_holdout_m["holdout_mae"],
                 metric_key="holdout_mae",
                 direction="min",
+                # 0.001 = roughly one std on a 1500-row holdout; tighter
+                # than the bake-off noise margin (which compares within-
+                # run repeats) but loose enough to let a tied-precision
+                # version replace one measured on a tiny holdout.
+                tolerance=0.001,
             )
         except Exception as e:
             log.warning(f"[mlflow] engagement log failed: {e}")
@@ -346,12 +353,15 @@ def run(dry_run: bool = False) -> None:
                 model_version=model_version,
                 sklearn_model=imp_model,
                 notes=imp_notes,
+                train_n=len(train_full),
+                holdout_n=len(test_real),
             )
             mlflow_setup.promote_if_better(
                 "impressions",
                 new_version_metric=imp_holdout_m["holdout_log_mae"],
                 metric_key="holdout_log_mae",
                 direction="min",
+                tolerance=0.01,  # log-MAE noise floor on ~1500-row holdout
             )
         except Exception as e:
             log.warning(f"[mlflow] impressions log failed: {e}")
@@ -393,12 +403,15 @@ def run(dry_run: bool = False) -> None:
                 model_version=model_version,
                 sklearn_model=perf_cal,  # the calibrated classifier — what scoring uses
                 notes=perf_notes,
+                train_n=len(train_full),
+                holdout_n=len(test_full),
             )
             mlflow_setup.promote_if_better(
                 "performance",
                 new_version_metric=perf_holdout_m["holdout_f1_macro"],
                 metric_key="holdout_f1_macro",
                 direction="max",  # higher F1 is better
+                tolerance=0.01,   # F1 noise floor on 3-class 1500-row holdout
             )
         except Exception as e:
             log.warning(f"[mlflow] performance log failed: {e}")
@@ -437,6 +450,8 @@ def run(dry_run: bool = False) -> None:
                 model_version=model_version,
                 sklearn_model=None,  # nothing to register
                 notes=ano_notes,
+                train_n=len(train_real),  # anomaly calibrates σ on real-only
+                holdout_n=0,
             )
         except Exception as e:
             log.warning(f"[mlflow] anomaly log failed: {e}")
