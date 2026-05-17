@@ -43,6 +43,7 @@ from .schemas import (
     CategoriesResponse,
     HealthResponse,
     ModelInfoResponse,
+    RecommendResponse,
     ScoreRequest,
     ScoreResponse,
 )
@@ -200,6 +201,36 @@ def score_endpoint(request: ScoreRequest) -> ScoreResponse:
         raise HTTPException(
             status_code=500,
             detail=f"Scoring failed: {exc.__class__.__name__}: {exc}",
+        ) from exc
+
+
+@app.post("/recommend", response_model=RecommendResponse)
+def recommend_endpoint(request: ScoreRequest, top_k: int = 5) -> RecommendResponse:
+    """For a draft post, find the top-K (day, hour) slots that maximise
+    predicted engagement rate. Returns the full 168-slot grid (for a
+    heatmap UI) and the top-K winners enriched with matched-cohort
+    historical reference.
+
+    NLP is computed once (post text doesn't change across slots) and the
+    168 LightGBM forward passes are batched, so total latency is ~1-2 sec.
+    """
+    if inference.get_bundle() is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Model bundle not loaded — POST /refresh-model to retry.",
+        )
+    if not (1 <= top_k <= 24):
+        raise HTTPException(
+            status_code=400,
+            detail="top_k must be between 1 and 24.",
+        )
+    try:
+        return inference.recommend(request, top_k=top_k)
+    except Exception as exc:
+        log.exception("[recommend] failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Recommend failed: {exc.__class__.__name__}: {exc}",
         ) from exc
 
 

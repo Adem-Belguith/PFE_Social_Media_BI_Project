@@ -213,6 +213,13 @@ services:
       ALLOWED_ORIGINS: http://localhost:3000,http://127.0.0.1:3000,http://web:3000
     ports:
       - "8001:8000"  # 8001 on host (8000 is a common dev-tool port collision)
+    volumes:
+      # HuggingFace model cache — persists across container recreates so
+      # the API doesn't re-download ~1.5 GB of XLM-R + sentence-transformers
+      # weights every time we rebuild the image. Without this mount, a
+      # `docker compose up -d --force-recreate api` blocks /health for
+      # ~10-15 min while the NLP models download fresh from HuggingFace.
+      - api_hf_cache:/home/appuser/.cache/huggingface
     depends_on:
       newsroom-db:
         condition: service_healthy
@@ -245,3 +252,4 @@ volumes:
   newsroom_db_data:
   mlflow_db:
   mlflow_artifacts:
+  api_hf_cache:

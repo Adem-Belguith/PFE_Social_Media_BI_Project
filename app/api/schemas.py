@@ -93,6 +93,47 @@ class ScoreResponse(BaseModel):
     model_algorithm: str
 
 
+# ── /recommend response — best-slot recommender (Phase 4.6) ─────────────────
+# Scans 7 days * 24 hours = 168 candidate (day, hour) slots for the user's
+# draft post, scoring each with the engagement model. Returns the full grid
+# (for the heatmap UI) AND the top-K winners (with cohort enrichment, since
+# those are the slots the operator will actually consider).
+class SlotScore(BaseModel):
+    """One (day, hour) candidate slot's prediction."""
+    day_of_week: str
+    published_hour: int = Field(..., ge=0, le=23)
+    predicted_engagement_rate: float
+    predicted_lower: float
+    predicted_upper: float
+
+
+class RecommendedSlot(SlotScore):
+    """Slot in the top-K — enriched with matched-cohort historical reference."""
+    cohort: CohortReference
+    delta_vs_current_pp: float = Field(
+        ...,
+        description=(
+            "Predicted ER at this slot minus predicted ER at the user's "
+            "current slot, in percentage points. Positive = better than now."
+        ),
+    )
+
+
+class RecommendResponse(BaseModel):
+    """All 168 slot scores (for the heatmap) + top-K (for the table)."""
+    current_slot: SlotScore = Field(
+        ...,
+        description="The slot the user submitted — for delta_vs_current_pp comparison.",
+    )
+    top_slots: list[RecommendedSlot]
+    all_slots: list[SlotScore] = Field(
+        ...,
+        description="Full 7x24 grid in (day, hour) order for the heatmap.",
+    )
+    model_version: str
+    model_algorithm: str
+
+
 # ── /model-info ─────────────────────────────────────────────────────────────
 class ModelInfoResponse(BaseModel):
     model_name: str

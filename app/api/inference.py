@@ -25,16 +25,19 @@ import shap
 from mlflow import MlflowClient
 
 from etl.db import get_conn
-from etl.ml.features import DAY_ORDER, FeaturePipeline
+from etl.ml.features import FeaturePipeline
 
 from .schemas import (
     CategoriesResponse,
     CohortReference,
     ModelInfoResponse,
     ProgramOption,
+    RecommendedSlot,
+    RecommendResponse,
     ScoreRequest,
     ScoreResponse,
     ShapFeature,
+    SlotScore,
 )
 
 log = logging.getLogger(__name__)
@@ -97,7 +100,7 @@ def load_production() -> ModelBundle | None:
     # estimator directly.
     try:
         base_estimator = mlflow.sklearn.load_model(
-            f"models:/newsroom_engagement@production"
+            "models:/newsroom_engagement@production"
         )
     except Exception as exc:
         log.error(f"[inference] failed to load registered model: {exc}")
@@ -249,6 +252,124 @@ def score(request: ScoreRequest) -> ScoreResponse:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# /recommend — best-slot recommender (scans 7*24 = 168 candidate slots)
+# ─────────────────────────────────────────────────────────────────────────────
+_DAYS_OF_WEEK = (
+    "Monday", "Tuesday", "Wednesday", "Thursday",
+    "Friday", "Saturday", "Sunday",
+)
+
+
+def recommend(request: ScoreRequest, top_k: int = 5) -> RecommendResponse:
+    """For a given draft post, predict engagement at every (day, hour)
+    combination — 168 candidate slots in total — and return the full grid
+    plus the top-K winners with matched-cohort enrichment.
+
+    Performance note:
+      NLP scoring (sentiment + 384-dim embedding) is the bottleneck at
+      ~1 sec per text. We run it ONCE on the user's text — slot variation
+      doesn't change the text — then 168 cheap forward passes through the
+      LightGBM tree ensemble take ~30 ms total. Cohort lookups for top-K
+      are the next-heaviest (~50 ms each), so we only enrich the top-K
+      rather than all 168 slots.
+
+    Total latency: ~1-2 sec for the full recommend call.
+    """
+    if _BUNDLE is None:
+        raise RuntimeError("Model bundle not loaded — call load_production() first")
+
+    # ── 1. Build the BASE feature row (NLP + categoricals fixed) ────────────
+    # Used as the template for all 168 variants — only `day_of_week`,
+    # `published_hour`, and the derived time features need to vary per slot.
+    base_df = _request_to_dataframe(request)
+
+    # ── 2. Build the 168-row variant matrix ──────────────────────────────────
+    # Replicate base_df 168 times and override day_of_week / published_hour /
+    # is_weekend / month with the slot values. FeaturePipeline will recompute
+    # hour_sin/cos, day_num, etc. from these.
+    variants = []
+    for day in _DAYS_OF_WEEK:
+        for hour in range(24):
+            row = base_df.iloc[0].copy()
+            row["day_of_week"] = day
+            row["published_hour"] = hour
+            row["is_weekend"] = day in ("Saturday", "Sunday")
+            variants.append(row)
+    variant_df = pd.DataFrame(variants).reset_index(drop=True)
+
+    # ── 3. One batched FeaturePipeline.transform + one batched predict ──────
+    X = _BUNDLE.feature_pipeline.transform(variant_df)
+    X_arr = X[_BUNDLE.feature_pipeline.all_features].values
+
+    point_preds = np.asarray(_BUNDLE.conformal_model.predict(X_arr))
+    raw_intervals = _BUNDLE.conformal_model.predict_interval(X_arr)
+    if isinstance(raw_intervals, tuple):
+        intervals = np.asarray(raw_intervals[1])
+    else:
+        intervals = np.asarray(raw_intervals)
+    # Normalise to shape (n, 2)
+    if intervals.ndim == 3:
+        intervals = intervals[:, :, 0]
+
+    # ── 4. Assemble per-slot SlotScore (clamp into [0, 1] for UI honesty) ───
+    all_slots: list[SlotScore] = []
+    for i, (day, hour) in enumerate(
+        (day, hour) for day in _DAYS_OF_WEEK for hour in range(24)
+    ):
+        point = float(np.clip(point_preds[i], 0.0, 1.0))
+        lower = max(0.0, float(intervals[i, 0]))
+        upper = max(lower, min(1.0, float(intervals[i, 1])))
+        all_slots.append(SlotScore(
+            day_of_week=day,
+            published_hour=hour,
+            predicted_engagement_rate=point,
+            predicted_lower=lower,
+            predicted_upper=upper,
+        ))
+
+    # ── 5. Current slot (user's submitted choice) for delta comparison ──────
+    current = next(
+        s for s in all_slots
+        if s.day_of_week == request.day_of_week
+        and s.published_hour == request.published_hour
+    )
+
+    # ── 6. Top-K — sort by ER desc, enrich with cohort lookup ───────────────
+    top_sorted = sorted(
+        all_slots,
+        key=lambda s: s.predicted_engagement_rate,
+        reverse=True,
+    )[:top_k]
+
+    top_enriched: list[RecommendedSlot] = []
+    for slot in top_sorted:
+        # Cohort needs the user's platform/program but the slot's day/hour.
+        cohort_req = request.model_copy(update={
+            "day_of_week": slot.day_of_week,
+            "published_hour": slot.published_hour,
+        })
+        cohort = _cohort_reference(cohort_req)
+        delta = (slot.predicted_engagement_rate - current.predicted_engagement_rate) * 100
+        top_enriched.append(RecommendedSlot(
+            day_of_week=slot.day_of_week,
+            published_hour=slot.published_hour,
+            predicted_engagement_rate=slot.predicted_engagement_rate,
+            predicted_lower=slot.predicted_lower,
+            predicted_upper=slot.predicted_upper,
+            cohort=cohort,
+            delta_vs_current_pp=delta,
+        ))
+
+    return RecommendResponse(
+        current_slot=current,
+        top_slots=top_enriched,
+        all_slots=all_slots,
+        model_version=f"v{_BUNDLE.model_version}",
+        model_algorithm=_BUNDLE.algorithm,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
 def _request_to_dataframe(req: ScoreRequest) -> pd.DataFrame:
@@ -264,7 +385,6 @@ def _request_to_dataframe(req: ScoreRequest) -> pd.DataFrame:
     Computing real NLP at request time costs ~1 second per call but
     removes the bias that fake placeholders introduce.
     """
-    import json
 
     from etl.ml.nlp_features import compute_text_stats
 
