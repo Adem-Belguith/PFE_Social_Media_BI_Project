@@ -68,8 +68,39 @@ def _split_train_calib(train_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
 
 
 def _compute_thresholds(train_df: pd.DataFrame) -> tuple[float, float]:
+    """Compute the LOW/MEDIUM/HIGH cut points from the engagement_rate
+    distribution.
+
+    Critical fix (2026-05-17): use REAL posts only when available.
+    Synthetic posts (from scripts/generate_synthetic_posts.py) have a
+    deliberate +10% temporal drift injected into their engagement_rate
+    sampling — including them in the quantile calculation shifts the
+    cut points and creates a stable label distribution at training time
+    but a wildly skewed one at scoring time when applied to current-
+    period posts. Forcing the cuts to come from real ER values keeps
+    the labelling meaningful for downstream decisions (real posts are
+    what Express FM editorial actually publishes).
+
+    Falls back to the full train_df if no `is_real` column is present
+    (back-compat for older code paths).
+    """
+    if "is_real" in train_df.columns:
+        real_only = train_df[train_df["is_real"].astype(bool)]
+        if len(real_only) >= 100:
+            p33 = float(real_only["engagement_rate"].quantile(0.33))
+            p66 = float(real_only["engagement_rate"].quantile(0.66))
+            log.info(
+                f"[performance] thresholds from {len(real_only):,} REAL posts: "
+                f"LOW < {p33:.4f} <= MEDIUM <= {p66:.4f} < HIGH"
+            )
+            return p33, p66
+
     p33 = float(train_df["engagement_rate"].quantile(0.33))
     p66 = float(train_df["engagement_rate"].quantile(0.66))
+    log.info(
+        f"[performance] thresholds from {len(train_df):,} ALL posts: "
+        f"LOW < {p33:.4f} <= MEDIUM <= {p66:.4f} < HIGH"
+    )
     return p33, p66
 
 

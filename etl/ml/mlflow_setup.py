@@ -176,6 +176,7 @@ def log_model_run(
         # just without conformal bands or feature transforms.
         if extra_artifacts:
             import tempfile
+
             import joblib
 
             try:
