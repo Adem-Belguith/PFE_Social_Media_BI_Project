@@ -41,8 +41,15 @@ from etl.db import test_connection
 from . import inference
 from .schemas import (
     CategoriesResponse,
+    ChatRequest,
+    ChatResponse,
+    FetchBodyRequest,
+    FetchBodyResponse,
+    GeneratePostRequest,
+    GeneratePostResponse,
     HealthResponse,
     ModelInfoResponse,
+    NewsResponse,
     RecommendResponse,
     ScoreRequest,
     ScoreResponse,
@@ -247,6 +254,132 @@ def refresh_model_endpoint() -> ModelInfoResponse:
             detail="Failed to reload from MLflow — see API logs.",
         )
     return inference.model_info()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AI assistant endpoints (Phase 4.7 — Gemini-powered content studio + chat)
+# ─────────────────────────────────────────────────────────────────────────────
+@app.get("/news", response_model=NewsResponse)
+async def news_endpoint(source: str | None = None) -> NewsResponse:
+    """Aggregate latest Tunisian news articles from public RSS feeds.
+
+    Optional `source` query param scopes to one publication; otherwise
+    returns articles from all configured feeds (currently 4 sources).
+    """
+    from .ai.news import RSS_FEEDS, fetch_all_news
+
+    try:
+        articles = await fetch_all_news(source)
+    except Exception as exc:
+        log.exception("[news] aggregation failed")
+        raise HTTPException(status_code=500, detail=f"News fetch failed: {exc}") from exc
+
+    return NewsResponse(
+        articles=articles,
+        total=len(articles),
+        sources=([source] if source else list(RSS_FEEDS.keys())),
+    )
+
+
+@app.post("/news/article", response_model=FetchBodyResponse)
+async def fetch_article_body_endpoint(req: FetchBodyRequest) -> FetchBodyResponse:
+    """Scrape the full article body from its URL — used by the studio
+    page when the user picks an article from the news list."""
+    from .ai.news import fetch_article_body
+
+    body = await fetch_article_body(req.url)
+    return FetchBodyResponse(body=body)
+
+
+@app.post("/generate-post", response_model=GeneratePostResponse)
+def generate_post_endpoint(req: GeneratePostRequest) -> GeneratePostResponse:
+    """Generate platform-tuned social media drafts + a long-form article
+    from a news article. Every prompt is enriched with Newsroom's
+    own warehouse context (top programs, best slots, recent viral
+    posts) so the output matches the client's editorial voice, not
+    generic 'social media' output.
+    """
+    from .ai.context import get_context
+    from .ai.gemini_client import generate_json
+    from .ai.prompts import build_generate_prompt
+
+    try:
+        context = get_context()
+    except Exception as exc:
+        log.exception("[generate-post] context fetch failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to load Newsroom context: {exc}",
+        ) from exc
+
+    prompt = build_generate_prompt(
+        context=context,
+        article_title=req.article_title,
+        article_source=req.article_source,
+        article_text=req.article_text,
+        platforms=req.platforms,
+        languages=req.languages,
+        tone=req.tone,
+        program_hint=req.program_hint,
+    )
+    try:
+        raw = generate_json(prompt, temperature=0.5)
+    except RuntimeError as exc:
+        # GOOGLE_API_KEY missing
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Gemini returned malformed output: {exc}",
+        ) from exc
+    except Exception as exc:
+        log.exception("[generate-post] Gemini call failed")
+        raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
+
+    return GeneratePostResponse(
+        program_suggestion=raw.get("program_suggestion", ""),
+        rationale=raw.get("rationale", ""),
+        expected_traction=raw.get("expected_traction", "") or "",
+        long_form_title=raw.get("long_form_title", ""),
+        long_form_article=raw.get("long_form_article", ""),
+        drafts=raw.get("drafts", []),
+    )
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat_endpoint(req: ChatRequest) -> ChatResponse:
+    """Conversational AI grounded in (1) Newsroom's warehouse and
+    (2) loaded news articles. Answers questions like "which program
+    fits this article?" or "what's our best LinkedIn slot?".
+    """
+    from .ai.context import get_context
+    from .ai.gemini_client import generate
+    from .ai.prompts import build_chat_prompt
+
+    try:
+        context = get_context()
+    except Exception as exc:
+        log.exception("[chat] context fetch failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to load Newsroom context: {exc}",
+        ) from exc
+
+    prompt = build_chat_prompt(
+        context=context,
+        user_message=req.message,
+        history=[m.model_dump() for m in req.history],
+        articles=req.articles,
+    )
+    try:
+        response = generate(prompt, temperature=0.6)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        log.exception("[chat] Gemini call failed")
+        raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
+
+    return ChatResponse(response=response)
 
 
 @app.get("/")

@@ -15,3 +15,6 @@ Thumbs.db
 # Build output
 *.tsbuildinfo
 next-env.d.ts
+
+# Scratch / temp
+/.tmp_*

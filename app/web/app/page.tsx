@@ -30,35 +30,49 @@ export default function ScorePage() {
       </div>
 
       {modelInfo && (
-        <div className="rounded-md border bg-ey-grey-100 px-4 py-3 text-sm flex flex-wrap items-center gap-x-6 gap-y-1">
-          <span>
-            <span className="text-muted-foreground">Model </span>
-            <strong className="text-ey-black">{modelInfo.registered_name}</strong>
-          </span>
-          <span>
-            <span className="text-muted-foreground">@production</span>{" "}
-            <strong className="text-ey-black">{modelInfo.production_version}</strong>
-          </span>
-          <span>
-            <span className="text-muted-foreground">algorithm </span>
-            <strong className="text-ey-black">{modelInfo.algorithm}</strong>
-          </span>
-          {typeof modelInfo.holdout_metrics?.holdout_mae === "number" && (
-            <span>
-              <span className="text-muted-foreground">holdout MAE </span>
-              <strong className="text-ey-black">
-                {modelInfo.holdout_metrics.holdout_mae.toFixed(4)}
-              </strong>
+        <div className="rounded-lg border bg-gradient-to-r from-white to-ey-grey-100 px-5 py-4 flex flex-wrap items-center gap-x-6 gap-y-2">
+          <div className="flex items-center gap-2">
+            <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+            <span className="text-sm font-medium text-ey-black">
+              Production engagement predictor
             </span>
-          )}
+          </div>
           {typeof modelInfo.holdout_metrics?.holdout_coverage === "number" && (
-            <span>
-              <span className="text-muted-foreground">empirical coverage </span>
+            <div className="text-xs text-muted-foreground">
+              Validated at{" "}
               <strong className="text-ey-black">
                 {(modelInfo.holdout_metrics.holdout_coverage * 100).toFixed(1)}%
-              </strong>
-            </span>
+              </strong>{" "}
+              confidence accuracy on the latest validation set
+            </div>
           )}
+          <details className="ml-auto text-xs">
+            <summary className="cursor-pointer text-muted-foreground hover:text-ey-black select-none">
+              Model details
+            </summary>
+            <div className="absolute mt-2 right-0 bg-white border rounded-md shadow-lg p-3 text-xs space-y-1 z-10 min-w-[260px]">
+              <div>
+                <span className="text-muted-foreground">Model: </span>
+                <strong className="text-ey-black">{modelInfo.registered_name}</strong>{" "}
+                <span className="text-muted-foreground">{modelInfo.production_version}</span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">Algorithm: </span>
+                <strong className="text-ey-black">{modelInfo.algorithm}</strong>
+              </div>
+              {typeof modelInfo.holdout_metrics?.holdout_mae === "number" && (
+                <div>
+                  <span className="text-muted-foreground">Holdout MAE: </span>
+                  <strong className="text-ey-black">
+                    {modelInfo.holdout_metrics.holdout_mae.toFixed(4)}
+                  </strong>
+                </div>
+              )}
+              <div className="pt-1 border-t text-[10px] text-muted-foreground">
+                Trained on Newsroom warehouse · auto-promoted by MLflow registry
+              </div>
+            </div>
+          </details>
         </div>
       )}
 

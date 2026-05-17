@@ -88,6 +88,24 @@ fastapi>=0.115,<1
 uvicorn[standard]>=0.32,<1
 httpx>=0.27,<1
 
+# ── AI assistant — Phase 4.7 (Gemini + Tunisian news intelligence) ──────────
+# Phase 4.7 (the "Content Studio" + AI chat) wraps an LLM around the
+# already-computed Newsroom data so editors can: (a) browse latest
+# Tunisian news; (b) auto-generate platform-tuned drafts from any article
+# with newsroom-flavoured prompting; (c) chat with an assistant that
+# knows the warehouse + the news. We use Gemini 2.5 Flash for cost +
+# latency. RSS aggregation handled by feedparser + httpx; article body
+# extraction by beautifulsoup4 + lxml. python-dotenv for local-only
+# secrets (GOOGLE_API_KEY); container deployment reads env directly.
+# google-genai is the new SDK (google-generativeai is deprecated as of
+# 2025-Q4). The new client API is `from google import genai` →
+# `genai.Client(api_key=...).models.generate_content(model=..., contents=...)`.
+google-genai>=1.0,<2
+feedparser>=6.0,<7
+beautifulsoup4>=4.12,<5
+lxml>=5,<6
+python-dotenv>=1.0,<2
+
 # ── Testing ───────────────────────────────────────────────────────────────────
 pytest==9.0.3
 
