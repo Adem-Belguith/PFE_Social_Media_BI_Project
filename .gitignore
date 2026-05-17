@@ -66,3 +66,7 @@ mlartifacts/
 .ruff_cache/
 .coverage
 htmlcov/
+
+# Standalone reference (integrated into app/api/ai/ and app/web/app/{news,studio,chat})
+/new project/
+.tmp_*

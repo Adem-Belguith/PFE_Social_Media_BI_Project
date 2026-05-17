@@ -153,3 +153,67 @@ class HealthResponse(BaseModel):
     mlflow_reachable: bool
     model_loaded: bool
     details: dict
+
+
+# ── AI assistant (Phase 4.7) ────────────────────────────────────────────────
+# News listing
+class NewsArticle(BaseModel):
+    title: str
+    summary: str = ""
+    link: str = ""
+    source: str
+    published: str = ""
+
+class NewsResponse(BaseModel):
+    articles: list[NewsArticle]
+    total: int
+    sources: list[str]
+
+class FetchBodyRequest(BaseModel):
+    url: str = Field(..., description="Full article URL to scrape body from")
+
+class FetchBodyResponse(BaseModel):
+    body: str = Field("", description="Extracted article text (capped at 4 KB)")
+
+# Generate post
+class GeneratePostRequest(BaseModel):
+    article_title: str = Field(..., min_length=1)
+    article_source: str
+    article_text: str = ""
+    platforms: list[str] = ["Facebook", "Instagram", "LinkedIn"]
+    languages: list[str] = ["French", "Arabic"]
+    tone: str = "informative"
+    program_hint: str | None = None
+
+class GeneratedDraft(BaseModel):
+    platform: str
+    language: str
+    headline: str = ""
+    body: str
+    hashtags: list[str] = []
+    best_slot_hint: str = ""
+    why_this_works: str = ""
+
+class GeneratePostResponse(BaseModel):
+    program_suggestion: str = ""
+    rationale: str = ""
+    expected_traction: Literal["low", "medium", "high", ""] = ""
+    long_form_title: str = ""
+    long_form_article: str = ""
+    drafts: list[GeneratedDraft] = []
+
+# Chat
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1)
+    history: list[ChatMessage] = []
+    articles: list[dict] = Field(
+        default_factory=list,
+        description="Optional: news articles loaded in the UI to ground the answer",
+    )
+
+class ChatResponse(BaseModel):
+    response: str
