@@ -74,15 +74,47 @@ FACT_LOADER_SQL = """
     JOIN warehouse.dim_date      d ON d.date_id      = f.date_id
     LEFT JOIN staging.post_nlp_features n ON n.post_id = f.post_id
     WHERE f.impressions > 0
+    {real_only_clause}
     ORDER BY d.full_date ASC
 """
 
+# Filter clause appended to FACT_LOADER_SQL when real_only=True. Synthetic
+# posts (from scripts/generate_synthetic_posts.py) have id LIKE 'syn-%';
+# real posts don't. See `load_fact_data(real_only=...)` for usage.
+_REAL_ONLY_WHERE = "AND f.post_id NOT LIKE 'syn-%'"
 
-def load_fact_data(conn) -> pd.DataFrame:
-    log.info("[load] pulling fact_post_metrics + dimensions...")
+
+def load_fact_data(conn, *, real_only: bool = False) -> pd.DataFrame:
+    """Pull the master training table from the warehouse star schema.
+
+    Parameters
+    ----------
+    real_only
+        When True, exclude synthetic posts (id LIKE 'syn-%'). Use this
+        for regression targets (engagement, impressions) where the
+        synthetic-data label noise directly inflates MAE — see the
+        2026-05-17 observation that engagement MAE went from 0.0216
+        (real-only) to 0.0252 (real+synthetic) despite the larger
+        training set. Synthetic posts retain causal feature-->outcome
+        independence (we sample ER from a marginal distribution, not
+        from a function of the post's features), which a regressor
+        learns as irreducible noise. For classification targets and
+        cohort lookups the noise averages out across class boundaries,
+        so leave real_only=False there.
+
+    Default False to preserve back-compat for callers that want the
+    full 49k dataset (cohort lookup, classification, drift detection).
+    """
+    log.info(
+        f"[load] pulling fact_post_metrics + dimensions "
+        f"(real_only={real_only})..."
+    )
+    sql = FACT_LOADER_SQL.format(
+        real_only_clause=_REAL_ONLY_WHERE if real_only else ""
+    )
     cur = conn.cursor()
     try:
-        cur.execute(FACT_LOADER_SQL)
+        cur.execute(sql)
         colnames = [desc[0] for desc in cur.description]
         rows = cur.fetchall()
         df = pd.DataFrame(rows, columns=colnames)

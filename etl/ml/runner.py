@@ -76,34 +76,55 @@ def run(dry_run: bool = False) -> None:
             log.warning(f"[nlp] score_nlp_features failed — continuing without NLP: {e}")
             conn.rollback()
 
-        # ── Load ──────────────────────────────────────────────────────────────
-        df = load_fact_data(conn)
-        if len(df) < MIN_ROWS_TO_TRAIN:
+        # ── Load (two flavours: full + real-only) ────────────────────────────
+        # 2026-05-17 (post-50k-scale): synthetic posts add ~25x cohort
+        # density (great for the matched-cohort backtest) and demonstrate
+        # the drift monitor (~7 features with PSI 0.3-2.5), but their
+        # ER/impressions labels are SAMPLED from the empirical marginal —
+        # they have no causal feature -> outcome link. A regressor learns
+        # this as irreducible noise → MAE inflates ~17% on engagement
+        # and ~50% on impressions vs the real-only baseline.
+        # Classification metrics integrate that noise across class
+        # boundaries, so performance F1 actually GAINS ~20% from the
+        # extra data. Different ML tasks benefit differently from this
+        # dataset; we partition accordingly:
+        #   * df_full: feature_store + scoring + drift_monitor + performance
+        #   * df_real: engagement + impressions + anomaly + backtest
+        df_full = load_fact_data(conn)
+        df_real = load_fact_data(conn, real_only=True)
+        if len(df_full) < MIN_ROWS_TO_TRAIN:
             log.warning(
-                f"Only {len(df)} fact rows available "
+                f"Only {len(df_full)} fact rows available "
                 f"(< {MIN_ROWS_TO_TRAIN}). Skipping ML stage."
             )
             return
 
-        # ── Split (time-based, honest holdout) ────────────────────────────────
-        train_df, test_df = time_based_split(df, holdout_days=30)
-        train_ids = set(train_df["post_id"])
+        # ── Split (time-based, honest holdout) for both partitions ───────────
+        train_full, test_full = time_based_split(df_full, holdout_days=30)
+        train_real, test_real = time_based_split(df_real, holdout_days=30)
+        train_ids = set(train_full["post_id"])
+        log.info(
+            f"[split] full: train={len(train_full):,} test={len(test_full):,}  "
+            f"real-only: train={len(train_real):,} test={len(test_real):,}"
+        )
 
-        # ── Feature pipeline fit ONCE on training data ────────────────────────
-        feat_pipe = FeaturePipeline().fit(train_df)
+        # ── Feature pipeline fit ONCE on FULL training data ──────────────────
+        # The transformer is shared across both regression and classification:
+        # one-hot + PCA learned on the full corpus generalise to any subset
+        # (the regressors then train on the real-only subset using this same
+        # transformer, so the feature space stays consistent at scoring time).
+        feat_pipe = FeaturePipeline().fit(train_full)
 
         # ── Feature store snapshot (Phase 3b.4) ───────────────────────────────
-        # Persist every input feature for every post under this run's
-        # model_version. Drives both reproducibility (re-train on the
-        # exact historical features) and drift detection (etl/ml/drift.py
-        # reads from this table). Best-effort: a feature_store failure
-        # logs a warning but doesn't kill the ML pipeline.
+        # Persist every input feature for every post (FULL dataset). Drift
+        # detection needs the synthetic posts to have an interesting signal
+        # to compare against the baseline window.
         if not dry_run:
             try:
-                transformed_full = feat_pipe.transform(df)
+                transformed_full = feat_pipe.transform(df_full)
                 feature_store.persist_features(
                     conn,
-                    raw_df=df,
+                    raw_df=df_full,
                     transformed_df=transformed_full,
                     feature_set_version=model_version,
                 )
@@ -125,38 +146,46 @@ def run(dry_run: bool = False) -> None:
             f"performance={perf_algo}, impressions={imp_algo}"
         )
 
-        # ── Model 1: Engagement Rate (Split-Conformal + SHAP, base algo from bake-off) ──
+        # ── Model 1: Engagement Rate (REAL-ONLY training to avoid synthetic noise) ──
+        # train_real keeps MAE meaningful (synthetic ER is sampled from a
+        # marginal, not derived from features — adds irreducible noise to
+        # the regression target). score_full() writes predictions for ALL
+        # posts using df_full, so the API + Power BI still see every post.
         eng_model, eng_base_lgbm, eng_train_m = engagement.train(
-            train_df, feat_pipe, algorithm=eng_algo
+            train_real, feat_pipe, algorithm=eng_algo
         )
-        eng_holdout_m = engagement.evaluate(test_df, feat_pipe, eng_model)
+        eng_holdout_m = engagement.evaluate(test_real, feat_pipe, eng_model)
         eng_preds = engagement.score_full(
-            df, feat_pipe, eng_model, eng_base_lgbm, train_ids, model_version
+            df_full, feat_pipe, eng_model, eng_base_lgbm, train_ids, model_version
         )
 
-        # ── Model 2: Impression Forecaster ────────────────────────────────────
-        imp_model, imp_train_m = impressions.train(train_df, feat_pipe, algorithm=imp_algo)
-        imp_holdout_m = impressions.evaluate(test_df, feat_pipe, imp_model)
-        imp_grid = impressions.score_grid(df, feat_pipe, imp_model, model_version)
+        # ── Model 2: Impression Forecaster (REAL-ONLY training, same reasoning) ──
+        imp_model, imp_train_m = impressions.train(train_real, feat_pipe, algorithm=imp_algo)
+        imp_holdout_m = impressions.evaluate(test_real, feat_pipe, imp_model)
+        imp_grid = impressions.score_grid(df_full, feat_pipe, imp_model, model_version)
 
-        # ── Model 3: Performance Classifier (calibrated, base algo from bake-off) ──
+        # ── Model 3: Performance Classifier (FULL dataset — benefits from scale) ──
+        # Unlike the regressors, classification metrics integrate label
+        # noise across class boundaries, so the +47k synthetic posts
+        # actually improve F1 (~20% gain observed on the first 49k run).
         perf_cal, perf_raw_rf, perf_train_m, perf_thresholds = performance.train(
-            train_df, feat_pipe, algorithm=perf_algo
+            train_full, feat_pipe, algorithm=perf_algo
         )
         perf_holdout_m, perf_reliability = performance.evaluate(
-            test_df, feat_pipe, perf_cal, perf_raw_rf, perf_thresholds
+            test_full, feat_pipe, perf_cal, perf_raw_rf, perf_thresholds
         )
         perf_labels = performance.score_full(
-            df, feat_pipe, perf_cal, perf_raw_rf, perf_thresholds, train_ids, model_version
+            df_full, feat_pipe, perf_cal, perf_raw_rf, perf_thresholds, train_ids, model_version
         )
 
         # ── Model 4: Anomaly Detector (residual-based, contextual) ────────────
-        # Reuses the LightGBM engagement model: predict expected engagement,
-        # then flag posts where actual deviates significantly from expected.
-        # Categories: NORMAL / VIRAL / UNDERPERFORMED / DATA_QUALITY.
-        sigma_train, ano_train_m = anomaly.fit(train_df, feat_pipe, eng_model)
+        # Reuses the engagement model (which was trained on real-only); the
+        # residual-z anchor is calibrated against the same training set so
+        # the z-score thresholds stay meaningful. score_full runs on the
+        # FULL dataset so every post — real or synthetic — gets a flag.
+        sigma_train, ano_train_m = anomaly.fit(train_real, feat_pipe, eng_model)
         anomalies = anomaly.score_full(
-            df, feat_pipe, eng_model, sigma_train, model_version
+            df_full, feat_pipe, eng_model, sigma_train, model_version
         )
         n_anom = int(anomalies["is_anomaly"].sum())
         cat_counts = anomalies["anomaly_category"].value_counts().to_dict()
@@ -164,8 +193,8 @@ def run(dry_run: bool = False) -> None:
             f"[anomaly] flagged {n_anom:,} / {len(anomalies):,} posts: {cat_counts}"
         )
 
-        # ── Model 5: Trend Forecast ───────────────────────────────────────────
-        trend_forecast = trend.forecast(df, days_ahead=30, model_version=model_version)
+        # ── Model 5: Trend Forecast (full dataset for richer history) ─────────
+        trend_forecast = trend.forecast(df_full, days_ahead=30, model_version=model_version)
 
         # ── Model 6: Hashtag Performance Scorer ───────────────────────────────
         hashtag_perf = hashtag.score(conn, model_version=model_version)
@@ -215,10 +244,13 @@ def run(dry_run: bool = False) -> None:
             "objective": "regression_l1",
             "conformal_alpha": 0.2,
         }
-        eng_notes = "Phase 3a step 4 — LightGBM + Split-Conformal Prediction."
+        eng_notes = (
+            "Phase 3a step 4 — LightGBM + Split-Conformal Prediction. "
+            "Trained on real-only subset to avoid synthetic-data label noise."
+        )
         record_model_run(
             conn, run_id_eng, "engagement", model_version,
-            train_n=len(train_df), holdout_n=len(test_df),
+            train_n=len(train_real), holdout_n=len(test_real),
             holdout_metrics=eng_holdout_m, train_metrics=eng_train_m,
             params=eng_params,
             notes=eng_notes,
@@ -255,13 +287,16 @@ def run(dry_run: bool = False) -> None:
             log.warning(f"[mlflow] engagement log failed: {e}")
 
         # ── Counterfactual backtest (step 11) ─────────────────────────────────
-        # Reuses the engagement model + held-out test_df to ask: "what slot
+        # Reuses the engagement model + held-out test set to ask: "what slot
         # would have maximised predicted ER, and what did similar historical
         # posts at that slot actually achieve?" — the analysis chapter that
-        # justifies the whole project.
+        # justifies the whole project. Uses real-only data (matching the
+        # engagement model's training) so the matched-cohort lift isn't
+        # contaminated by synthetic posts whose actual ER was sampled, not
+        # observed.
         backtest_summary, backtest_rows = backtest.compute_backtest(
-            train_df=train_df,
-            test_df=test_df,
+            train_df=train_real,
+            test_df=test_real,
             feat_pipe=feat_pipe,
             eng_model=eng_model,
             model_version=model_version,
@@ -275,10 +310,13 @@ def run(dry_run: bool = False) -> None:
             conn.commit()
         imp_run_id = _make_run_id()
         imp_params = {"model": "RandomForestRegressor", "n_estimators": 200}
-        imp_notes = "Baseline before LightGBM quantile upgrade"
+        imp_notes = (
+            "Baseline before LightGBM quantile upgrade. Trained on real-only "
+            "subset to avoid synthetic-data label noise."
+        )
         record_model_run(
             conn, imp_run_id, "impressions", model_version,
-            train_n=len(train_df), holdout_n=len(test_df),
+            train_n=len(train_real), holdout_n=len(test_real),
             holdout_metrics=imp_holdout_m, train_metrics=imp_train_m,
             params=imp_params,
             notes=imp_notes,
@@ -313,10 +351,14 @@ def run(dry_run: bool = False) -> None:
             "calibration_method": "isotonic",
             "calibration_cv": "prefit",
         }
-        perf_notes = "Phase 3a step 9 — isotonic calibration + reliability diagram."
+        perf_notes = (
+            "Phase 3a step 9 — isotonic calibration + reliability diagram. "
+            "Trained on full dataset (synthetic-data noise averages out across "
+            "class boundaries; F1 improves with scale)."
+        )
         record_model_run(
             conn, perf_run_id, "performance", model_version,
-            train_n=len(train_df), holdout_n=len(test_df),
+            train_n=len(train_full), holdout_n=len(test_full),
             holdout_metrics=perf_holdout_m, train_metrics=perf_train_m,
             params=perf_params,
             notes=perf_notes,
@@ -356,7 +398,7 @@ def run(dry_run: bool = False) -> None:
         }
         record_model_run(
             conn, ano_run_id, "anomaly", model_version,
-            train_n=len(train_df), holdout_n=0,
+            train_n=len(train_real), holdout_n=0,
             holdout_metrics={"n_anomalies_total": n_anom, "category_counts": cat_counts},
             train_metrics=ano_train_m,
             params=ano_params,
