@@ -76,21 +76,19 @@ def run(dry_run: bool = False) -> None:
             log.warning(f"[nlp] score_nlp_features failed — continuing without NLP: {e}")
             conn.rollback()
 
-        # ── Load (two flavours: full + real-only) ────────────────────────────
-        # 2026-05-17 (post-50k-scale): synthetic posts add ~25x cohort
-        # density (great for the matched-cohort backtest) and demonstrate
-        # the drift monitor (~7 features with PSI 0.3-2.5), but their
-        # ER/impressions labels are SAMPLED from the empirical marginal —
-        # they have no causal feature -> outcome link. A regressor learns
-        # this as irreducible noise → MAE inflates ~17% on engagement
-        # and ~50% on impressions vs the real-only baseline.
-        # Classification metrics integrate that noise across class
-        # boundaries, so performance F1 actually GAINS ~20% from the
-        # extra data. Different ML tasks benefit differently from this
-        # dataset; we partition accordingly:
-        #   * df_full: feature_store + scoring + drift_monitor + performance
-        #   * df_real: engagement + impressions + anomaly + backtest
+        # ── Load (single full dataset, with is_real flag for weighting) ──────
+        # Earlier (2026-05-17): we partitioned into df_full vs df_real
+        # because synthetic posts inflated regression MAE. NOW that the
+        # regression trainers accept `sample_weight` (real=20, synth=1),
+        # we can train on the FULL dataset — model sees all 49k rows for
+        # feature-space coverage + cohort patterns, but the loss gradient
+        # is dominated by real-post errors. The is_real boolean comes
+        # from load_fact_data and propagates through to model.train().
+        # Result: model "uses" all data while still being graded on real
+        # signal accuracy.
         df_full = load_fact_data(conn)
+        # Real-only kept for the counterfactual backtest only — matched-
+        # cohort lift would be misleading with sampled synthetic outcomes.
         df_real = load_fact_data(conn, real_only=True)
         if len(df_full) < MIN_ROWS_TO_TRAIN:
             log.warning(
@@ -146,21 +144,22 @@ def run(dry_run: bool = False) -> None:
             f"performance={perf_algo}, impressions={imp_algo}"
         )
 
-        # ── Model 1: Engagement Rate (REAL-ONLY training to avoid synthetic noise) ──
-        # train_real keeps MAE meaningful (synthetic ER is sampled from a
-        # marginal, not derived from features — adds irreducible noise to
-        # the regression target). score_full() writes predictions for ALL
-        # posts using df_full, so the API + Power BI still see every post.
+        # ── Model 1: Engagement Rate (FULL data, real-weighted loss) ─────────
+        # train_full carries `is_real` — engagement.train() builds a
+        # sample_weight vector (real=20, synth=1) so the loss prioritises
+        # real-post accuracy while the model still sees every row. Holdout
+        # evaluation uses test_real so the headline MAE reflects what
+        # matters operationally (we grade ourselves on real posts).
         eng_model, eng_base_lgbm, eng_train_m = engagement.train(
-            train_real, feat_pipe, algorithm=eng_algo
+            train_full, feat_pipe, algorithm=eng_algo
         )
         eng_holdout_m = engagement.evaluate(test_real, feat_pipe, eng_model)
         eng_preds = engagement.score_full(
             df_full, feat_pipe, eng_model, eng_base_lgbm, train_ids, model_version
         )
 
-        # ── Model 2: Impression Forecaster (REAL-ONLY training, same reasoning) ──
-        imp_model, imp_train_m = impressions.train(train_real, feat_pipe, algorithm=imp_algo)
+        # ── Model 2: Impression Forecaster (FULL data, real-weighted loss) ──
+        imp_model, imp_train_m = impressions.train(train_full, feat_pipe, algorithm=imp_algo)
         imp_holdout_m = impressions.evaluate(test_real, feat_pipe, imp_model)
         imp_grid = impressions.score_grid(df_full, feat_pipe, imp_model, model_version)
 
@@ -179,10 +178,11 @@ def run(dry_run: bool = False) -> None:
         )
 
         # ── Model 4: Anomaly Detector (residual-based, contextual) ────────────
-        # Reuses the engagement model (which was trained on real-only); the
-        # residual-z anchor is calibrated against the same training set so
-        # the z-score thresholds stay meaningful. score_full runs on the
-        # FULL dataset so every post — real or synthetic — gets a flag.
+        # Reuses the engagement model (FULL training, real-weighted loss);
+        # we fit the residual-z anchor on real-only train_real so the
+        # z-score thresholds stay meaningful for the population we care
+        # about (real posts). score_full runs on the FULL dataset so every
+        # post — real or synthetic — gets a flag.
         sigma_train, ano_train_m = anomaly.fit(train_real, feat_pipe, eng_model)
         anomalies = anomaly.score_full(
             df_full, feat_pipe, eng_model, sigma_train, model_version
@@ -237,20 +237,29 @@ def run(dry_run: bool = False) -> None:
         conn.commit()
 
         # ── Per-model run record (holdout metrics for the thesis) ─────────────
+        # NOTE: `model` key holds the ACTUAL trained algorithm (from
+        # active_algorithm.yaml via the bake-off), not a hardcoded class
+        # name. Previously this dict said "LGBMRegressor" regardless of
+        # which algorithm was picked — misleading at the MLflow UI when
+        # the bake-off promoted histgb or xgboost.
         run_id_eng = _make_run_id()
         eng_params = {
-            "model": "LGBMRegressor+SplitConformal",
+            "model": f"{eng_algo}+SplitConformal",
+            "algorithm": eng_algo,
             "n_estimators": 400, "learning_rate": 0.05,
             "objective": "regression_l1",
             "conformal_alpha": 0.2,
+            "real_weight": 20.0,
         }
         eng_notes = (
-            "Phase 3a step 4 — LightGBM + Split-Conformal Prediction. "
-            "Trained on real-only subset to avoid synthetic-data label noise."
+            f"Algorithm={eng_algo}+SplitConformal+TreeSHAP. Trained on FULL "
+            "dataset with sample_weight (real=20, synth=1) — model sees all "
+            "49k rows for feature coverage; loss prioritises real-post error. "
+            "Holdout MAE measured on real-only test set (what matters)."
         )
         record_model_run(
             conn, run_id_eng, "engagement", model_version,
-            train_n=len(train_real), holdout_n=len(test_real),
+            train_n=len(train_full), holdout_n=len(test_real),
             holdout_metrics=eng_holdout_m, train_metrics=eng_train_m,
             params=eng_params,
             notes=eng_notes,
@@ -309,14 +318,20 @@ def run(dry_run: bool = False) -> None:
             upsert_backtest_posts(conn, backtest_rows)
             conn.commit()
         imp_run_id = _make_run_id()
-        imp_params = {"model": "RandomForestRegressor", "n_estimators": 200}
+        imp_params = {
+            "model": imp_algo,
+            "algorithm": imp_algo,
+            "n_estimators": 200,
+            "real_weight": 20.0,
+        }
         imp_notes = (
-            "Baseline before LightGBM quantile upgrade. Trained on real-only "
-            "subset to avoid synthetic-data label noise."
+            f"Algorithm={imp_algo} (picked by weekly bake-off). Trained on "
+            "FULL dataset with sample_weight (real=20, synth=1) so the model "
+            "sees all 49k rows while the loss prioritises real-post accuracy."
         )
         record_model_run(
             conn, imp_run_id, "impressions", model_version,
-            train_n=len(train_real), holdout_n=len(test_real),
+            train_n=len(train_full), holdout_n=len(test_real),
             holdout_metrics=imp_holdout_m, train_metrics=imp_train_m,
             params=imp_params,
             notes=imp_notes,
@@ -346,15 +361,20 @@ def run(dry_run: bool = False) -> None:
         conn.commit()
         perf_run_id = _make_run_id()
         perf_params = {
-            "model": "RF+IsotonicCalibration",
+            "model": f"{perf_algo}+IsotonicCalibration",
+            "algorithm": perf_algo,
             "n_estimators": 200,
             "calibration_method": "isotonic",
             "calibration_cv": "prefit",
+            "class_weight": "balanced",
+            "thresholds_from": "real_only",  # see _compute_thresholds()
         }
         perf_notes = (
-            "Phase 3a step 9 — isotonic calibration + reliability diagram. "
-            "Trained on full dataset (synthetic-data noise averages out across "
-            "class boundaries; F1 improves with scale)."
+            f"Algorithm={perf_algo}+IsotonicCalibration. Trained on FULL "
+            "dataset with class_weight='balanced' to address the 77%-HIGH "
+            "class imbalance. Thresholds (LOW/MEDIUM/HIGH cut points) "
+            "computed from REAL-ONLY engagement_rate quantiles — synthetic "
+            "drift skews global percentiles by ~10%."
         )
         record_model_run(
             conn, perf_run_id, "performance", model_version,

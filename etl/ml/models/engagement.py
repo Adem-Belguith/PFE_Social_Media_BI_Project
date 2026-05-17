@@ -113,8 +113,19 @@ def train(
     min_child_samples: int = 20,
     algorithm: str = "lightgbm",
     seed: int = 42,
+    real_weight: float = 20.0,
 ) -> tuple[SplitConformalRegressor, object, dict]:
     """Fit LightGBM on actual_train; conformalize on the held-back calib slice.
+
+    Sample-weight semantics (real_weight)
+    -------------------------------------
+    When `train_df` carries an `is_real` boolean column, the trainer builds
+    a sample_weight vector where real posts get `real_weight` (default 20)
+    and synthetic posts get 1. The model "sees" all rows for feature-space
+    coverage but the loss gradient is dominated by real-post errors —
+    matching what the model is graded on at scoring time (holdout MAE on
+    real posts is what matters). If `is_real` is absent (back-compat), no
+    weighting is applied. real_weight=1 disables weighting entirely.
 
     Returns
     -------
@@ -127,8 +138,11 @@ def train(
                   honest holdout MAE comes from `evaluate()`).
     """
     actual_train, calib = _split_train_calib(train_df)
+    n_real_at = int(actual_train["is_real"].sum()) if "is_real" in actual_train.columns else len(actual_train)
     log.info(
-        f"[engagement] {algorithm} on {len(actual_train):,} rows, "
+        f"[engagement] {algorithm} on {len(actual_train):,} rows "
+        f"({n_real_at:,} real @ weight={real_weight:g}, "
+        f"{len(actual_train) - n_real_at:,} synth @ weight=1), "
         f"calibration on {len(calib):,} rows, alpha={CONFORMAL_ALPHA}, seed={seed}"
     )
 
@@ -137,6 +151,14 @@ def train(
 
     X_cal = feat_pipe.transform(calib)[feat_pipe.all_features].values
     y_cal = calib["engagement_rate"].clip(0, 1).values
+
+    # Build sample_weight vector if is_real is present + real_weight != 1.
+    # (Calibration set deliberately unweighted: conformal coverage targets
+    # the empirical distribution of the calib set, not a weighted one.)
+    sw_at = None
+    if "is_real" in actual_train.columns and real_weight != 1.0:
+        is_real = actual_train["is_real"].astype(bool).values
+        sw_at = np.where(is_real, real_weight, 1.0)
 
     base = _make_estimator(
         algorithm,
@@ -149,7 +171,10 @@ def train(
     # Fit the base estimator ourselves so we keep a handle on it for TreeSHAP.
     # MAPIE's SplitConformalRegressor would also fit it internally but the
     # fitted instance isn't part of its stable public API across versions.
-    base.fit(X_at, y_at)
+    if sw_at is not None:
+        base.fit(X_at, y_at, sample_weight=sw_at)
+    else:
+        base.fit(X_at, y_at)
 
     sc_model = SplitConformalRegressor(
         estimator=base,

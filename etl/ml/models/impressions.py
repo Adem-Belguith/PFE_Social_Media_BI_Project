@@ -79,14 +79,29 @@ def train(
     min_samples_leaf: int = 5,
     algorithm: str = "random_forest",
     seed: int = 42,
+    real_weight: float = 20.0,
 ) -> tuple[object, dict]:
     """Fit the chosen regressor on training set only.
 
     Target is log1p(impressions). Metadata-only features (no volume columns).
+
+    Sample-weight semantics (real_weight): see etl/ml/models/engagement.py
+    for the rationale. Real posts dominate the loss gradient; synthetic
+    posts contribute distributional coverage. real_weight=1 disables.
     """
-    log.info(f"[impressions] {algorithm} on {len(train_df):,} rows, seed={seed}")
+    n_real = int(train_df["is_real"].sum()) if "is_real" in train_df.columns else len(train_df)
+    log.info(
+        f"[impressions] {algorithm} on {len(train_df):,} rows "
+        f"({n_real:,} real @ weight={real_weight:g}, "
+        f"{len(train_df) - n_real:,} synth @ weight=1), seed={seed}"
+    )
     X = feat_pipe.transform(train_df)[feat_pipe.metadata_features].values
     y = np.log1p(train_df["impressions"].astype(float).values)
+
+    sw = None
+    if "is_real" in train_df.columns and real_weight != 1.0:
+        is_real = train_df["is_real"].astype(bool).values
+        sw = np.where(is_real, real_weight, 1.0)
 
     model = _make_estimator(
         algorithm,
@@ -95,7 +110,10 @@ def train(
         min_samples_leaf=min_samples_leaf,
         seed=seed,
     )
-    model.fit(X, y)
+    if sw is not None:
+        model.fit(X, y, sample_weight=sw)
+    else:
+        model.fit(X, y)
 
     train_metrics = regression_metrics(y, model.predict(X), prefix="train_log_")
     log.info(f"[impressions] train log-MAE={train_metrics['train_log_mae']:.4f}")
