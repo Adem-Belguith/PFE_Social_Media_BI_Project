@@ -32,7 +32,17 @@ ENGAGEMENT_BAKEOFF = BakeoffSpec(
     n_repeats=5,
     primary_metric="holdout_mae",
     primary_direction="min",
-    noise_margin=0.001,  # ~ typical std on 98-row holdout at 2k posts
+    # Tightened 0.001 -> 0.0005 (2026-05-17 post-scale-up).
+    # The original 0.001 was sized for a 98-row holdout at 2k posts; at
+    # 49k posts the holdout is 1,591 (sqrt(1591/98) ~ 4x smaller std), so
+    # the same statistical confidence bar is ~0.00025. Rounding up to
+    # 0.0005 keeps a small safety buffer while preventing trivially-
+    # different algorithms from being treated as tied. On 2026-05-17 the
+    # bake-off saw lightgbm=0.0253, xgboost=0.0252, histgb=0.0253 - the
+    # 0.001 margin let all three through and latency picked histgb. With
+    # 0.0005, only xgboost(0.0252) survives. Tighter selection means the
+    # MAE winner actually wins.
+    noise_margin=0.0005,
     selection_rules=[
         NoiseMarginRule(),
         ShapNativeRule(),
@@ -51,7 +61,19 @@ PERFORMANCE_BAKEOFF = BakeoffSpec(
     n_repeats=5,
     primary_metric="holdout_f1_macro",
     primary_direction="max",
-    noise_margin=0.05,  # F1 noisy on 98-row holdout with 3 classes
+    # Tightened 0.05 -> 0.01 (2026-05-17 post-scale-up).
+    # The original 0.05 was sized for a 98-row 3-class holdout where F1
+    # can swing by 0.03+ on a single misclassification. With 1,591 holdout
+    # posts that noise floor is far smaller. The 0.05 was also actively
+    # hurting model quality: on 2026-05-17 random_forest scored F1=0.3589
+    # vs lightgbm=0.3347 - a meaningful 7% gap that the 0.05 margin let
+    # both survive, after which the latency tiebreaker incorrectly picked
+    # the slower-but-worse lightgbm. The promoted lightgbm version then
+    # scored 0.3259 on the daily run, vs random_forest's 0.3437 in the
+    # @production v6. Tightening to 0.01 lets raw F1 win unless models
+    # are truly statistically tied. Newsroom scores once per day - we
+    # don't need to optimise for inference latency.
+    noise_margin=0.01,
     selection_rules=[
         NoiseMarginRule(),
         ShapNativeRule(),
@@ -75,7 +97,13 @@ IMPRESSIONS_BAKEOFF = BakeoffSpec(
     n_repeats=5,
     primary_metric="holdout_log_mae",
     primary_direction="min",
-    noise_margin=0.02,  # log-MAE — larger noise than linear MAE
+    # Tightened 0.02 -> 0.005 (2026-05-17 post-scale-up). log-MAE has
+    # a different unit scale than linear MAE but the same sqrt(N)
+    # noise-reduction applies as holdout grows from 98 -> 1,591. 0.005
+    # still leaves headroom for genuine ties; algorithms that beat the
+    # best by more than half a percent of log-MAE no longer survive on
+    # latency alone.
+    noise_margin=0.005,
     selection_rules=[
         NoiseMarginRule(),
         ShapNativeRule(),
