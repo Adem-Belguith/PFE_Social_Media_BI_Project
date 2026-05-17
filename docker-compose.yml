@@ -184,6 +184,62 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # ── Inference API (Phase 4) ────────────────────────────────────────────────
+  # FastAPI service that loads `models:/newsroom_engagement@production` from
+  # MLflow at startup and exposes /score for the Next.js front-end.
+  #
+  # Decoupled from the Airflow stack on purpose: a Python-package update or
+  # an ETL crash should never take down the live demo. They share the
+  # warehouse + MLflow services but not the airflow-* services.
+  #
+  # Build context is the project root (so the same requirements.txt and
+  # etl/ package are visible) but the API gets its own slim Dockerfile.api
+  # — no Airflow runtime, no DAG mounts.
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: newsroom-api:latest
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-newsroom-ml}
+      PG_HOST: newsroom-db
+      PG_PORT: 5432
+      PG_DB:   ${PG_DB:-newsroom}
+      PG_USER: ${PG_USER:-postgres}
+      PG_PASSWORD: ${PG_PASSWORD:-password}
+      # Allow the Next.js dev server (host:3000) AND the dockerised web
+      # container (web:3000). Comma-separated.
+      ALLOWED_ORIGINS: http://localhost:3000,http://127.0.0.1:3000,http://web:3000
+    ports:
+      - "8001:8000"  # 8001 on host (8000 is a common dev-tool port collision)
+    depends_on:
+      newsroom-db:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── Next.js inference demo front-end (Phase 4) ─────────────────────────────
+  # Talks to the API service over HTTP (via the host's mapped port 8001).
+  # NEXT_PUBLIC_API_URL is set at BUILD time because Next.js bakes
+  # public env vars into the static bundle. To repoint at a different
+  # API host, rebuild with `docker compose build --build-arg
+  # NEXT_PUBLIC_API_URL=https://api.example.com web`.
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8001}
+    image: newsroom-web:latest
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+
 volumes:
   airflow_db_data:
   newsroom_db_data:

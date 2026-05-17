@@ -1,15 +1,17 @@
-engagement_algorithm: xgboost
+engagement_algorithm: histgb
 _rationale:
-  engagement_algorithm: '[noise_margin] best holdout_mae=0.0216, margin=0.001, survivors:
-    lightgbm(0.0220), xgboost(0.0216), histgb(0.0219); [shap_native] all tree-based
+  engagement_algorithm: '[noise_margin] best holdout_mae=0.0252, margin=0.001, survivors:
+    lightgbm(0.0253), xgboost(0.0252), histgb(0.0253); [shap_native] all tree-based
     algorithms work with TreeSHAP; no candidates dropped; [inference_latency] latencies:
-    lightgbm=0.04ms, xgboost=0.04ms, histgb=0.05ms -> fastest: xgboost'
-  performance_algorithm: '[noise_margin] best holdout_f1_macro=0.2699, margin=0.05,
-    survivors: random_forest(0.2525), lightgbm(0.2490), xgboost(0.2699); [shap_native]
+    lightgbm=0.02ms, xgboost=0.04ms, histgb=0.00ms -> fastest: histgb'
+  performance_algorithm: '[noise_margin] best holdout_f1_macro=0.3589, margin=0.05,
+    survivors: random_forest(0.3589), lightgbm(0.3347); [shap_native] all tree-based
+    algorithms work with TreeSHAP; no candidates dropped; [inference_latency] latencies:
+    random_forest=0.03ms, lightgbm=0.02ms -> fastest: lightgbm'
+  impressions_algorithm: '[noise_margin] best holdout_log_mae=0.7825, margin=0.02,
+    survivors: random_forest(0.7847), lightgbm(0.7866), histgb(0.7825); [shap_native]
     all tree-based algorithms work with TreeSHAP; no candidates dropped; [inference_latency]
-    latencies: random_forest=0.16ms, lightgbm=0.11ms, xgboost=0.18ms -> fastest: lightgbm'
-  impressions_algorithm: '[noise_margin] best holdout_log_mae=0.7033, margin=0.02,
-    survivors: random_forest(0.7033)'
-_last_updated: '2026-05-16T15:37:19.283673+00:00'
+    latencies: random_forest=0.04ms, lightgbm=0.02ms, histgb=0.00ms -> fastest: histgb'
+_last_updated: '2026-05-17T09:29:53.492980+00:00'
 performance_algorithm: lightgbm
-impressions_algorithm: random_forest
+impressions_algorithm: histgb

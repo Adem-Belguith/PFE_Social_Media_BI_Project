@@ -79,6 +79,15 @@ mlflow==3.12.0
 # time, instead of producing silent drops mid-pipeline. Used in etl/schemas.py.
 pydantic==2.13.4
 
+# ── Web serving — Phase 4 inference API ──────────────────────────────────────
+# FastAPI exposes the engagement model via /score + /recommend so the
+# Next.js front-end (and any HTTP client) can score draft posts. uvicorn
+# is the ASGI server; httpx is the test-time HTTP client used by FastAPI's
+# TestClient — pulled in once so we don't double-pin in dev requirements.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.32,<1
+httpx>=0.27,<1
+
 # ── Testing ───────────────────────────────────────────────────────────────────
 pytest==9.0.3
 

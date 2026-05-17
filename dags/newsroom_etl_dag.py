@@ -408,10 +408,20 @@ with DAG(
     # Heaviest stage — NLP scoring (on cold cache), six model trainings,
     # MLflow round-trips, backtest. Single retry only — re-running an
     # ML stage that crashed mid-flight rarely helps without intervention.
+    #
+    # Why 120-min timeout (was 30):
+    # Steady-state daily runs finish in ~5 min (NLP cache is incremental;
+    # only the day's ~10-50 NEW posts get re-scored). BUT a one-time
+    # backfill (e.g. a 47k-post dataset import) needs ~45-60 min on CPU
+    # for the cold-cache NLP. The old 30-min cap killed the task mid-
+    # sentiment-batch on 2026-05-17. 120 min covers cold-cache backfills
+    # without being so generous it would mask a hung pipeline in normal
+    # operation. SLA still 80 min — operator gets paged before the
+    # timeout fires.
     ml_predictions = PythonOperator(
         task_id="ml_predictions",
         python_callable=_run_ml_predictions,
-        execution_timeout=timedelta(minutes=30),
+        execution_timeout=timedelta(minutes=120),
         retries=1,
         sla=timedelta(minutes=80),
     )

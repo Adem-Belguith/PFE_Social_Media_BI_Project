@@ -1,0 +1,50 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* shadcn/ui CSS vars — light theme tuned for brand palette.
+       Hues are in HSL space so opacity modifiers (bg-primary/20) work. */
+    --background: 0 0% 100%;
+    --foreground: 240 10% 20%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 20%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 10% 20%;
+    --primary: 56 100% 50%;            /* brand yellow #FFE600 */
+    --primary-foreground: 240 10% 18%; /* brand near-black */
+    --secondary: 240 5% 96%;
+    --secondary-foreground: 240 10% 18%;
+    --muted: 240 5% 96%;
+    --muted-foreground: 240 5% 45%;
+    --accent: 240 5% 92%;
+    --accent-foreground: 240 10% 18%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 6% 88%;
+    --input: 240 6% 88%;
+    --ring: 56 100% 50%;
+    --radius: 0.5rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "rlig" 1, "calt" 1;
+  }
+}
+
+/* Conformal-band gradient — used inside PredictionCard to visually
+   communicate "the model is 80% confident the true value is in this
+   range." Soft yellow on the band, deeper yellow at the point. */
+.conformal-band {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 230, 0, 0.15) 0%,
+    rgba(255, 230, 0, 0.45) 50%,
+    rgba(255, 230, 0, 0.15) 100%
+  );
+}

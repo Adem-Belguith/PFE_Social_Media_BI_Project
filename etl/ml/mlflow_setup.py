@@ -111,6 +111,7 @@ def log_model_run(
     newsroom_run_id: str,
     model_version: str,
     sklearn_model=None,
+    extra_artifacts: dict[str, object] | None = None,
     notes: str | None = None,
 ) -> None:
     """Convenience wrapper — one call logs everything we care about per model.
@@ -122,6 +123,15 @@ def log_model_run(
 
     `sklearn_model` is optional — when provided, the fit pipeline is logged
     as an artifact so it can be loaded by `mlflow.sklearn.load_model(...)`.
+
+    `extra_artifacts` (Phase 4 prereq) is an optional dict of
+    {artifact_filename → picklable object}. Each value is joblib-dumped and
+    logged under the `extras/` subpath of the run so the FastAPI service
+    can fetch them alongside the registered model. Used by the engagement
+    model to ship the FeaturePipeline + SplitConformalRegressor; the
+    registered model itself is the base estimator for TreeSHAP, but the
+    API needs feat_pipe to transform draft posts and sc_model for the
+    distribution-free interval.
     """
     # Import inside the function to avoid a hard dependency on mlflow.sklearn
     # at module-import time (e.g. for tests that don't need MLflow installed).
@@ -157,6 +167,29 @@ def log_model_run(
                 # ml_model_runs row.
                 log.warning(
                     f"[mlflow] log_model failed for {model_name}: "
+                    f"{exc.__class__.__name__}: {exc}"
+                )
+
+        # Extra artifacts (feat_pipe, conformal model, etc.) — joblib-dumped
+        # to a temp dir then logged under extras/. Failures here are
+        # non-fatal: the registered model is still usable for basic scoring,
+        # just without conformal bands or feature transforms.
+        if extra_artifacts:
+            import tempfile
+            import joblib
+
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = Path(tmp)
+                    for fname, obj in extra_artifacts.items():
+                        if obj is None:
+                            continue
+                        target = tmp_path / f"{fname}.joblib"
+                        joblib.dump(obj, target)
+                        mlflow.log_artifact(str(target), artifact_path="extras")
+            except Exception as exc:
+                log.warning(
+                    f"[mlflow] log extra_artifacts failed for {model_name}: "
                     f"{exc.__class__.__name__}: {exc}"
                 )
 

@@ -1,0 +1,1 @@
+"""Engagement Intelligence — FastAPI inference service (Phase 4)."""
