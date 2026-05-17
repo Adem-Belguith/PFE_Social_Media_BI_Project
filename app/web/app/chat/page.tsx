@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
+import { Markdown } from "@/components/Markdown";
 import { cn } from "@/lib/utils";
 import { api, type ChatMessage, type NewsArticle } from "@/lib/api";
 
@@ -211,13 +212,17 @@ function MessageBubble({ message }: { message: ChatMessage }) {
       </div>
       <div
         className={cn(
-          "max-w-[75%] px-4 py-2.5 rounded-lg text-sm whitespace-pre-wrap leading-relaxed",
+          "max-w-[78%] px-4 py-2.5 rounded-lg leading-relaxed shadow-sm",
           isUser
-            ? "bg-ey-black text-white"
-            : "bg-ey-grey-100 text-ey-black",
+            ? "bg-ey-black text-white text-sm whitespace-pre-wrap"
+            : "bg-white border border-ey-grey-100 text-ey-black",
         )}
       >
-        {message.content}
+        {isUser ? (
+          message.content
+        ) : (
+          <Markdown compact>{message.content}</Markdown>
+        )}
       </div>
     </div>
   );

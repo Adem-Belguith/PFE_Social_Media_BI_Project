@@ -7,12 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/select";
+import { Markdown } from "@/components/Markdown";
 import {
   api,
   type GeneratedDraft,
   type GeneratePostResponse,
 } from "@/lib/api";
-import { cn, pct } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 // ──────────────────────────────────────────────────────────────────────────
 // Studio — the end-to-end content workflow:
@@ -54,6 +55,7 @@ function StudioInner() {
   const [error, setError] = useState<string | null>(null);
 
   // Auto-import from /news if the URL has ?url=…&title=…&source=…
+  const [bodyImportStatus, setBodyImportStatus] = useState<"idle" | "loading" | "ok" | "empty" | "error">("idle");
   useEffect(() => {
     const t = params.get("title");
     const s = params.get("source");
@@ -62,9 +64,13 @@ function StudioInner() {
     if (s) setSource(s);
     if (u) {
       setImportingBody(true);
+      setBodyImportStatus("loading");
       api.fetchArticleBody(u)
-        .then((r) => setBody(r.body))
-        .catch(() => {/* leave body empty */})
+        .then((r) => {
+          setBody(r.body);
+          setBodyImportStatus(r.body && r.body.length > 100 ? "ok" : "empty");
+        })
+        .catch(() => setBodyImportStatus("error"))
         .finally(() => setImportingBody(false));
     }
   }, [params]);
@@ -156,7 +162,6 @@ function StudioInner() {
               Article body{" "}
               <span className="text-xs font-normal text-muted-foreground">
                 — optional but improves the output
-                {importingBody && " (importing from URL…)"}
               </span>
             </Label>
             <Textarea
@@ -166,6 +171,25 @@ function StudioInner() {
               onChange={(e) => setBody(e.target.value)}
               placeholder="Paste the article body for richer drafts. Without this, the AI works from the title alone."
             />
+            {bodyImportStatus === "loading" && (
+              <p className="text-xs text-muted-foreground">⏳ Importing article body…</p>
+            )}
+            {bodyImportStatus === "ok" && (
+              <p className="text-xs text-green-700">✓ Body imported — {body.length.toLocaleString()} characters</p>
+            )}
+            {bodyImportStatus === "empty" && (
+              <p className="text-xs text-amber-700">
+                ⚠ This source is JavaScript-rendered — the body couldn't be
+                scraped. The AI will work from the title only. You can paste
+                the body manually for richer drafts.
+              </p>
+            )}
+            {bodyImportStatus === "error" && (
+              <p className="text-xs text-red-700">
+                ✗ Couldn't fetch the article URL. You can paste the body
+                manually below.
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -282,11 +306,13 @@ function StudioResults({ result }: { result: GeneratePostResponse }) {
             <CardTitle className="text-lg">
               {result.long_form_title || "Long-form website article"}
             </CardTitle>
+            <CardDescription>
+              Ready to paste into your CMS — sections rendered from the AI
+              draft. Edit freely before publishing.
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            <pre className="whitespace-pre-wrap font-sans text-sm text-ey-black leading-relaxed">
-              {result.long_form_article}
-            </pre>
+            <Markdown>{result.long_form_article}</Markdown>
           </CardContent>
         </Card>
       )}
