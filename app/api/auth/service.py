@@ -26,27 +26,47 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from passlib.context import CryptContext
+import bcrypt
 
 log = logging.getLogger(__name__)
 
 
-# Bcrypt with sensible defaults. rounds=12 ≈ 250ms per hash on modern
-# CPUs — slow enough to defeat offline cracking, fast enough to not
-# bottleneck login. Raise if hardware gets faster.
-_pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=12)
+# bcrypt directly (not passlib) because passlib 1.7 is incompatible with
+# bcrypt 5.x — it crashes on `_bcrypt.__about__.__version__` which the
+# upstream lib removed. bcrypt's own API is small and stable, so the
+# passlib abstraction doesn't pay for itself here.
+#
+# rounds=12 ≈ 250ms per hash on modern CPUs — slow enough to defeat
+# offline cracking, fast enough to not bottleneck login. Bump if hardware
+# gets faster (existing hashes keep working, they encode their own cost).
+BCRYPT_ROUNDS = 12
+
+# bcrypt's hard limit — anything past 72 bytes is silently truncated by
+# the underlying C function, which is a footgun (two different passwords
+# can collide). We reject explicitly so the user knows.
+_BCRYPT_MAX_BYTES = 72
 
 
 def hash_password(plaintext: str) -> str:
-    return _pwd_ctx.hash(plaintext)
+    pw = plaintext.encode("utf-8")
+    if len(pw) > _BCRYPT_MAX_BYTES:
+        raise ValueError(
+            f"Password is too long (max {_BCRYPT_MAX_BYTES} bytes)."
+        )
+    return bcrypt.hashpw(pw, bcrypt.gensalt(rounds=BCRYPT_ROUNDS)).decode("utf-8")
 
 
 def verify_password(plaintext: str, hashed: str) -> bool:
     try:
-        return _pwd_ctx.verify(plaintext, hashed)
+        pw = plaintext.encode("utf-8")
+        # bcrypt silently truncates >72 bytes on check too. Reject so a
+        # too-long password can't accidentally match a shorter prefix.
+        if len(pw) > _BCRYPT_MAX_BYTES:
+            return False
+        return bcrypt.checkpw(pw, hashed.encode("utf-8"))
     except Exception:
-        # passlib raises on malformed hashes; treat as "wrong password"
-        # rather than letting the route 500.
+        # Malformed stored hash or encoding error — treat as "wrong
+        # password" instead of leaking a 500.
         return False
 
 
