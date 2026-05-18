@@ -41,9 +41,19 @@
             "payload":       "={{ JSON.stringify($json.body) }}"
           },
           "matchingColumns": [],
-          "schema": []
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
         },
-        "options": {}
+        "options": {
+          "skipOnConflict": false,
+          "outputColumns": [
+            "id",
+            "dag_id",
+            "task_id",
+            "created_at"
+          ]
+        }
       },
       "id": "postgres-insert-alert",
       "name": "Postgres: insert alert",
