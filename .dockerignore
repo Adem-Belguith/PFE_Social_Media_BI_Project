@@ -33,6 +33,18 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Node.js / Next.js — re-installed by the multi-stage Dockerfile.web
+# inside the container via `npm ci` from package-lock.json. The host
+# node_modules directory must NOT be shipped: it contains thousands of
+# symlinks in .bin/ that Docker's build context can't transfer
+# (BuildKit fails with "invalid file request" on the first symlink it
+# can't materialise). Without these excludes the build context balloons
+# from ~5 MB to ~580 MB and then errors out before any layer runs.
+**/node_modules/
+**/.next/
+**/*.tsbuildinfo
+**/next-env.d.ts
+
 # Local secrets (never ship into an image)
 .env
 .env.local
@@ -48,6 +60,15 @@ __pycache__/
 
 # Power BI artifact — not needed at runtime
 DashboardPFE.pbix
+
+# Standalone reference projects checked into the repo for inspiration
+# (e.g. "new project/" — predecessor chatbot integrated into app/api/ai/
+# and app/web/app/{news,studio,chat}). Not part of any build.
+new project/
+
+# Brand assets that live in the repo root for handoff — copied into
+# app/web/public/ at build time, so the original at the root is redundant.
+logo.png
 
 # Tests aren't needed in the production image (run them in CI)
 tests/
