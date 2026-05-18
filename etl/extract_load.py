@@ -295,9 +295,11 @@ CREATE TABLE IF NOT EXISTS staging.pipeline_runs (
 
 -- PIPELINE ALERTS --
 -- One row per alert event raised by an external observer (Airflow
--- on_failure_callback → n8n webhook → here). The DAG never writes this
--- table directly; n8n is the writer so the table doubles as proof the
--- automation actually fired. Read by pgAdmin / Power BI / future ops UI.
+-- on_failure_callback -> n8n webhook -> here). The DAG never writes
+-- this table directly. n8n is the writer so the table doubles as
+-- proof the automation actually fired. Read by pgAdmin / Power BI /
+-- future ops UI. NOTE: no semicolons in this comment block - the
+-- naive splitter in init_db._split_sql would cut a CREATE in half.
 CREATE TABLE IF NOT EXISTS staging.pipeline_alerts (
     id              BIGSERIAL    PRIMARY KEY,
     dag_id          TEXT         NOT NULL,
