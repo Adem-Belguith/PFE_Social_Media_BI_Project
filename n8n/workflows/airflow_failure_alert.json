@@ -1,0 +1,111 @@
+{
+  "name": "Airflow failure → pipeline_alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "airflow-failure",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-airflow-failure",
+      "name": "Webhook: Airflow failure",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "airflow-failure-v1"
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "staging"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "list",
+          "value": "pipeline_alerts"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "dag_id":        "={{ $json.body.dag_id }}",
+            "task_id":       "={{ $json.body.task_id }}",
+            "run_id":        "={{ $json.body.run_id }}",
+            "logical_date":  "={{ $json.body.logical_date }}",
+            "severity":      "={{ $json.body.severity || 'ERROR' }}",
+            "error_message": "={{ $json.body.error_message }}",
+            "source":        "={{ $json.body.source || 'airflow' }}",
+            "payload":       "={{ JSON.stringify($json.body) }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "postgres-insert-alert",
+      "name": "Postgres: insert alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [500, 300],
+      "credentials": {
+        "postgres": {
+          "id": "newsroom-warehouse",
+          "name": "Newsroom warehouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { received: true, alert_id: $json.id, dag_id: $json.dag_id, task_id: $json.task_id } }}",
+        "options": {}
+      },
+      "id": "respond-ok",
+      "name": "Respond: 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [780, 300]
+    }
+  ],
+  "connections": {
+    "Webhook: Airflow failure": {
+      "main": [[
+        {
+          "node": "Postgres: insert alert",
+          "type": "main",
+          "index": 0
+        }
+      ]]
+    },
+    "Postgres: insert alert": {
+      "main": [[
+        {
+          "node": "Respond: 200 OK",
+          "type": "main",
+          "index": 0
+        }
+      ]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "newsroom",
+      "createdAt": "2026-05-18T00:00:00.000Z"
+    },
+    {
+      "name": "airflow",
+      "createdAt": "2026-05-18T00:00:00.000Z"
+    }
+  ]
+}

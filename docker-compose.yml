@@ -30,6 +30,11 @@ x-airflow-common: &airflow-common
     # set to '' or a file:// URI to skip the server and use a local store.
     MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
     MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-newsroom-ml}
+    # n8n webhook for DAG failure alerts. Unset/blank → callback skips the
+    # POST silently (so the stack works without n8n running). The starter
+    # workflow at n8n/workflows/airflow_failure_alert.json registers the
+    # `/webhook/airflow-failure` path.
+    N8N_WEBHOOK_URL_FAILURE: ${N8N_WEBHOOK_URL_FAILURE:-http://n8n:5678/webhook/airflow-failure}
   volumes:
     - ./dags:/opt/airflow/dags          # DAG files
     - ./logs:/opt/airflow/logs          # Airflow task logs
@@ -247,9 +252,53 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  # ── n8n (workflow automation) ─────────────────────────────────────────────
+  # UI:        http://localhost:5678
+  # Auth:      first-visit wizard creates an owner account (one-time).
+  # Storage:   SQLite under /home/node/.n8n (persisted via n8n_data volume)
+  # Network:   sees newsroom-db, mlflow, api over the docker network.
+  #
+  # Used for operational automation that doesn't belong in Airflow:
+  #   - DAG failure alerts (Airflow on_failure_callback → /webhook/airflow-failure)
+  #   - Future: auto-publish approved drafts, daily KPI digests, drift escalation.
+  #
+  # Why a separate service (vs. inlining into Airflow): n8n's UI-first workflow
+  # editor is the value prop — Airflow can already cron-schedule python code.
+  # Keeping them split means failures here don't take down the data pipeline.
+  n8n:
+    image: n8nio/n8n:latest
+    environment:
+      # Tell n8n the public-facing URL so the Webhook node prints correct
+      # /webhook/... URLs in the editor. Inside the docker network other
+      # services still reach it at http://n8n:5678/.
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      WEBHOOK_URL: ${N8N_WEBHOOK_PUBLIC_URL:-http://localhost:5678/}
+      GENERIC_TIMEZONE: Africa/Tunis
+      TZ: Africa/Tunis
+      # Skip the diagnostics ping + new-version banner (clean demo screen).
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      # Loosen the file-permissions warning on first start (the volume is
+      # owned by the host user, n8n's strict 0600 check spams a warning).
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "false"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      # Mount the starter workflows read-only so the user can import them
+      # from the UI without copy/pasting JSON.
+      - ./n8n/workflows:/workflows:ro
+    ports:
+      - "5678:5678"
+    depends_on:
+      newsroom-db:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   airflow_db_data:
   newsroom_db_data:
   mlflow_db:
   mlflow_artifacts:
   api_hf_cache:
+  n8n_data:

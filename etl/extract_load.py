@@ -291,6 +291,26 @@ CREATE TABLE IF NOT EXISTS staging.pipeline_runs (
     updated_records INTEGER,
     deleted_records INTEGER,
     error_message TEXT
+);
+
+-- PIPELINE ALERTS --
+-- One row per alert event raised by an external observer (Airflow
+-- on_failure_callback → n8n webhook → here). The DAG never writes this
+-- table directly; n8n is the writer so the table doubles as proof the
+-- automation actually fired. Read by pgAdmin / Power BI / future ops UI.
+CREATE TABLE IF NOT EXISTS staging.pipeline_alerts (
+    id              BIGSERIAL    PRIMARY KEY,
+    dag_id          TEXT         NOT NULL,
+    task_id         TEXT         NOT NULL,
+    run_id          TEXT         NOT NULL,
+    logical_date    TIMESTAMPTZ,
+    severity        TEXT         NOT NULL DEFAULT 'ERROR',  -- ERROR | WARN | INFO
+    error_message   TEXT,
+    source          TEXT         NOT NULL DEFAULT 'airflow',
+    payload         JSONB,
+    created_at      TIMESTAMPTZ  DEFAULT NOW(),
+    acknowledged    BOOLEAN      DEFAULT FALSE,
+    acknowledged_at TIMESTAMPTZ
 )
 """
 
@@ -344,6 +364,8 @@ STAGING_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_change_log_type       ON staging.post_change_log(change_type)",
     "CREATE INDEX IF NOT EXISTS idx_hashtags_post         ON staging.raw_post_hashtags(post_id)",
     "CREATE INDEX IF NOT EXISTS idx_quality_run           ON staging.quality_audit_log(run_id)",
+    "CREATE INDEX IF NOT EXISTS idx_alerts_open           ON staging.pipeline_alerts(acknowledged, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_alerts_dag            ON staging.pipeline_alerts(dag_id, created_at DESC)",
 ]
 
 

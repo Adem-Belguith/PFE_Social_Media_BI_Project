@@ -109,12 +109,29 @@ def _notify_success(**ctx):
 
 def _notify_failure(context):
     task_id = context["task_instance"].task_id
+    run_id  = context["run_id"]
+    exec_dt = context["logical_date"]
+    dag_id  = context["dag"].dag_id
     exc = context.get("exception", "unknown")
     log.error(
         f"[bakeoff_dag] FAILED on task {task_id}: {exc}\n"
         "The daily ETL DAG will keep using the LAST successfully promoted "
         "algorithm choice; nothing in the warehouse is affected."
     )
+
+    # Same n8n routing as the daily ETL DAG. Skips silently if no webhook
+    # URL is configured. WARN severity (not ERROR) because a bake-off
+    # failure is non-blocking — the warehouse is unaffected.
+    from etl.notifications import post_failure_to_n8n
+    post_failure_to_n8n({
+        "dag_id": dag_id,
+        "task_id": task_id,
+        "run_id": run_id,
+        "logical_date": exec_dt.isoformat() if exec_dt else None,
+        "severity": "WARN",
+        "error_message": str(exc),
+        "source": "airflow",
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
