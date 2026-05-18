@@ -224,6 +224,10 @@ services:
       COOKIE_SECURE:            ${COOKIE_SECURE:-false}
       HCAPTCHA_SITE_KEY:        ${HCAPTCHA_SITE_KEY:-}
       HCAPTCHA_SECRET:          ${HCAPTCHA_SECRET:-}
+      # Gemini API key for /chat and /generate-post. Read from your
+      # local .env; blank value means the AI endpoints return a clean
+      # 503 with a setup-hint message instead of crashing.
+      GOOGLE_API_KEY:           ${GOOGLE_API_KEY:-}
     ports:
       - "8001:8000"  # 8001 on host (8000 is a common dev-tool port collision)
     volumes:
