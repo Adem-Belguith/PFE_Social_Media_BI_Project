@@ -46,9 +46,10 @@ RUN addgroup --system --gid 1001 nodejs \
 # Standalone output — copy only what the server needs.
 COPY --from=builder --chown=nextjs:nodejs /opt/web/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /opt/web/.next/static ./.next/static
-# No public/ folder needed for the MVP — Next.js gracefully handles its
-# absence at request time. Re-add a `COPY public ./public` line here if
-# you later add static assets (e.g. an EY logo SVG).
+# Static assets — EY logo + any other public/ files. Next.js's standalone
+# output does NOT include public/ automatically, so a missing COPY here
+# is why every `<img src="/ey-logo.png">` returned 404 until this fix.
+COPY --from=builder --chown=nextjs:nodejs /opt/web/public ./public
 
 USER nextjs
 EXPOSE 3000
