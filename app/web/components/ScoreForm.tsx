@@ -12,38 +12,54 @@ import {
   type ScoreResponse,
 } from "@/lib/api";
 
+type Prefill = Partial<Pick<ScoreRequest, "title" | "description" | "platform">>;
+
 type Props = {
   onResult: (r: ScoreResponse) => void;
   onError: (e: string) => void;
+  // Optional prefill — typically passed by the Studio's "Score this draft"
+  // hand-off so the user lands on the form with their draft already filled
+  // in. Falls back to neutral defaults when omitted.
+  prefill?: Prefill;
 };
 
 // ──────────────────────────────────────────────────────────────────────────
-// ScoreForm — dropdowns are populated from /categories at runtime so the
-// values always match what the model saw at training time. This is what
-// makes the matched-cohort lookup return real rows instead of zeros.
+// ScoreForm — dropdowns are populated live from /categories so the
+// values always match what the engagement model was trained on (i.e. real
+// programs, real cities, real platforms from your own historical posts).
 //
-// While /categories is in flight we render the form in a disabled state
-// with a loading label; on failure we surface the error inline so the
-// user knows the warehouse couldn't be reached.
+// While the options are loading we show a disabled placeholder; on
+// failure we surface a clear, non-technical error message.
 // ──────────────────────────────────────────────────────────────────────────
 
-export function ScoreForm({ onResult, onError }: Props) {
+export function ScoreForm({ onResult, onError, prefill }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [cats, setCats] = useState<CategoriesResponse | null>(null);
   const [catsError, setCatsError] = useState<string | null>(null);
   const [form, setForm] = useState<ScoreRequest | null>(null);
 
-  // Fetch options once on mount and pick sensible defaults from the
-  // first value of each list. Avoids hardcoded strings drifting from
-  // the warehouse over time.
+  // Fetch the dropdown options once on mount and pick sensible defaults
+  // from the first value of each list. Any prefill values (from a Studio
+  // draft hand-off) override the placeholders so the user lands on the
+  // page with their content already typed in.
   useEffect(() => {
     api.categories()
       .then((c) => {
         setCats(c);
+        const platformDefault = c.platforms[0] ?? "";
+        // Honour prefill.platform if it's one the engagement model knows;
+        // otherwise fall back to the first valid option so the form
+        // submission doesn't 422 on an unrecognised value.
+        const prefilledPlatform =
+          prefill?.platform && c.platforms.includes(prefill.platform)
+            ? prefill.platform
+            : platformDefault;
         setForm({
-          title: "Tunisie qualifie pour la CAN 2026",
-          description: "Notre équipe nationale a brillé hier soir contre la Libye.",
-          platform: c.platforms[0] ?? "",
+          title: prefill?.title ?? "Tunisie qualifie pour la CAN 2026",
+          description:
+            prefill?.description ??
+            "Notre équipe nationale a brillé hier soir contre la Libye.",
+          platform: prefilledPlatform,
           program: c.programs[0]?.name ?? "",
           category: c.programs[0]?.category ?? c.categories[0] ?? "",
           content_language: c.content_languages[0] ?? "fr",
@@ -55,6 +71,10 @@ export function ScoreForm({ onResult, onError }: Props) {
         });
       })
       .catch((err) => setCatsError(err instanceof Error ? err.message : String(err)));
+    // prefill is read once at mount — subsequent prefill prop changes
+    // (e.g. from rapid back-and-forth navigation) shouldn't blow away
+    // edits the user has already made to the form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Quick lookup so updating `program` auto-fills `category` from the
@@ -96,11 +116,11 @@ export function ScoreForm({ onResult, onError }: Props) {
     return (
       <Card>
         <CardHeader>
-          <CardTitle>Couldn’t load form options</CardTitle>
+          <CardTitle>Couldn&rsquo;t load post options</CardTitle>
           <CardDescription>
-            The API returned an error fetching the dropdown values from the
-            warehouse. The model is loaded but you can’t score until this
-            resolves.
+            We hit a problem loading the program and platform options. The
+            engagement predictor is online, but scoring needs these values
+            first. Please refresh the page in a moment.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -116,7 +136,7 @@ export function ScoreForm({ onResult, onError }: Props) {
     return (
       <Card>
         <CardContent className="py-12 text-center text-muted-foreground">
-          Loading form options from the warehouse…
+          Loading post options&hellip;
         </CardContent>
       </Card>
     );
@@ -127,11 +147,10 @@ export function ScoreForm({ onResult, onError }: Props) {
       <CardHeader>
         <CardTitle>Score a draft post</CardTitle>
         <CardDescription>
-          The engagement model returns a predicted ER plus an 80% conformal
-          confidence interval, the top 5 features driving the prediction,
-          and a matched-cohort historical reference from similar past posts.
-          Dropdown values are pulled live from the warehouse — the model
-          only sees what your data has actually seen.
+          Get a predicted engagement rate with a confidence range, the
+          top factors driving the prediction, and a comparison to similar
+          past posts at the same slot. Dropdowns reflect the real programs
+          and platforms in your Newsroom history.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -205,9 +224,9 @@ export function ScoreForm({ onResult, onError }: Props) {
               {cats.categories.map((c) => <option key={c} value={c}>{c}</option>)}
             </NativeSelect>
             <p className="text-xs text-muted-foreground">
-              In Newsroom’s data each program maps to exactly one category,
-              so the model uses <strong>program</strong> as the discriminating
-              feature. Changing category alone wouldn’t move the prediction.
+              At Newsroom each program belongs to a single category, so
+              the prediction follows from the <strong>program</strong> you
+              pick &mdash; the category field updates automatically.
             </p>
           </div>
 
