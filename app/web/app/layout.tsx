@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import Image from "next/image";
-import Link from "next/link";
+import { AppShell } from "@/components/AppShell";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -9,6 +8,11 @@ export const metadata: Metadata = {
     "AI-powered content studio, engagement forecasting, best-time recommender, and editorial assistant for Newsroom.",
 };
 
+// Server-rendered root: ships html/body + global CSS + fonts only.
+// The interactive chrome (top nav, AuthProvider, route gating, logout
+// button) lives inside AppShell which is a client component — keeps
+// auth state cleanly client-side and lets us swap nav based on role
+// without server-side cookie inspection.
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
@@ -21,71 +25,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body className="min-h-screen bg-background font-sans antialiased">
-        <header className="border-b bg-ey-black text-white sticky top-0 z-50 shadow-sm">
-          <div className="container flex h-20 items-center justify-between">
-            <Link
-              href="/"
-              aria-label="Newsroom home"
-              className="flex items-center hover:opacity-90 transition-opacity"
-            >
-              {/* brand mark on a yellow tile for contrast against the
-                  dark header. unoptimized so the build doesn't pull sharp
-                  for a single asset. */}
-              <div className="w-14 h-14 rounded-md bg-ey-yellow flex items-center justify-center p-1.5 shadow-md">
-                <Image
-                  src="/logo.png"
-                  alt="Engagement Intelligence"
-                  width={48}
-                  height={48}
-                  className="object-contain"
-                  priority
-                  unoptimized
-                />
-              </div>
-            </Link>
-
-            <nav className="hidden md:flex items-center gap-1 text-sm font-medium">
-              <NavLink href="/" label="Score" />
-              <NavLink href="/recommend" label="Best time" />
-              <NavLink href="/studio" label="Studio" highlight />
-              <NavLink href="/news" label="News" />
-              <NavLink href="/chat" label="Assistant" highlight />
-              <div className="w-px h-5 bg-ey-grey-700 mx-2" />
-              <NavLink href="/about" label="About" />
-            </nav>
-          </div>
-        </header>
-
-        <main className="container py-8">{children}</main>
-
-        <footer className="border-t mt-12 py-6 text-center text-xs text-muted-foreground">
-          Newsroom &times; Engagement Intelligence &middot;{new Date().getFullYear()}
-        </footer>
+        <AppShell>{children}</AppShell>
       </body>
     </html>
-  );
-}
-
-function NavLink({
-  href,
-  label,
-  highlight = false,
-}: {
-  href: string;
-  label: string;
-  highlight?: boolean;
-}) {
-  return (
-    <Link
-      href={href}
-      className={
-        "px-3 py-2 rounded-md transition-colors " +
-        (highlight
-          ? "text-ey-yellow hover:bg-ey-grey-700/40"
-          : "text-white/80 hover:text-white hover:bg-ey-grey-700/40")
-      }
-    >
-      {label}
-    </Link>
   );
 }

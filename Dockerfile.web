@@ -29,6 +29,11 @@ COPY app/web/ ./
 # at compose time if the API is exposed on a different host/port.
 ARG NEXT_PUBLIC_API_URL=http://localhost:8001
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+# hCaptcha public site key — baked at build time. Empty value = the
+# signup page skips rendering the widget. Configure via the
+# NEXT_PUBLIC_HCAPTCHA_SITE_KEY build arg in docker-compose.yml.
+ARG NEXT_PUBLIC_HCAPTCHA_SITE_KEY=
+ENV NEXT_PUBLIC_HCAPTCHA_SITE_KEY=$NEXT_PUBLIC_HCAPTCHA_SITE_KEY
 RUN npm run build
 
 # ── Stage 3: runner ────────────────────────────────────────────────────────
