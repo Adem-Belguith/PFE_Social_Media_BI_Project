@@ -8,24 +8,29 @@ airflow_db_data/
 logs/
 *.log
 
-# Python
+# Python — anchor distribution-artifact dirs to the repo root so they
+# don't shadow same-named directories deeper in the tree. Before:
+# `lib/` (no slash) silently excluded app/web/lib/ — the Next.js app's
+# entire source-helper folder — which broke CI for two days before we
+# caught it because next dev/build worked locally off the unignored
+# files. Always anchor build-artifact globs.
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
+/build/
+/develop-eggs/
+/dist/
+/downloads/
+/eggs/
+/.eggs/
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
+/wheels/
 *.egg-info/
 .installed.cfg
 *.egg
