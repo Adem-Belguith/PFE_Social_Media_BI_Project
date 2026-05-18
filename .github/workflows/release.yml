@@ -1,0 +1,96 @@
+name: Release (Docker Hub)
+
+# Manual-only — push the Airflow image to Docker Hub under a chosen tag.
+#
+# Why manual: auto-pushing on every commit to main would burn ~3 GB of
+# Docker Hub bandwidth per merge for an image that the local stack
+# normally re-uses across rebuilds. Release is an intentional action.
+#
+# To trigger:
+#   GitHub UI → Actions tab → "Release (Docker Hub)" → "Run workflow"
+#   → fill in `tag` (e.g. "v0.4.7" or "phase-3b") → run.
+#
+# Required GitHub Secrets (Settings → Secrets and variables → Actions):
+#   - DOCKERHUB_USERNAME : your Docker Hub login (e.g. "ademblggg")
+#   - DOCKERHUB_TOKEN    : an access token (NOT your password) created
+#                          at https://hub.docker.com/settings/security
+#                          with "Read, Write, Delete" scope on the repo
+#                          "ademblggg/expressfm".
+#
+# Only the Airflow image is published. The api + web images are built
+# locally on `docker compose up` and never pushed — they're the
+# developer experience layer, not the deploy artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to publish (e.g. v0.4.7, phase-3b, demo-2026-05). Will be pushed as ademblggg/expressfm:<tag> AND ademblggg/expressfm:latest."
+        required: true
+        type: string
+      latest:
+        description: "Also retag as :latest (uncheck to publish only the explicit tag)."
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  # Only one release at a time. A second click while the first runs
+  # would queue (default Actions behaviour) — explicit `cancel-in-progress
+  # false` makes the intent obvious.
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  push-airflow:
+    name: build + push ademblggg/expressfm:${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Authenticate to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        run: |
+          REPO="${{ secrets.DOCKERHUB_USERNAME }}/expressfm"
+          TAGS="${REPO}:${{ inputs.tag }}"
+          if [ "${{ inputs.latest }}" = "true" ]; then
+            TAGS="${TAGS},${REPO}:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+          echo "Will push: ${TAGS}"
+
+      - name: Build + push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          # Reuse the cache the daily CI builds populate — first release
+          # build hits a warm cache and finishes in ~3 min instead of ~12.
+          cache-from: type=gha,scope=airflow
+          cache-to: type=gha,mode=max,scope=airflow
+          # Inject the release tag as an OCI annotation so `docker inspect`
+          # and Docker Hub's tag page show what shipped without needing
+          # the registry's separate tag UI.
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ inputs.tag }}
+
+      - name: Summary
+        run: |
+          echo "### Release published" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Tag:** \`${{ inputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Commit:** \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Pulls:** \`docker pull ${{ secrets.DOCKERHUB_USERNAME }}/expressfm:${{ inputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
