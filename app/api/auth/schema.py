@@ -49,16 +49,32 @@ CREATE TABLE IF NOT EXISTS auth.sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user    ON auth.sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON auth.sessions(expires_at);
 
--- 6-digit email verification codes. Only the SHA-256 hash is stored so
--- a DB read leak can't be used to verify accounts. One pending code per
--- user at a time (older codes are deleted on resend).
-CREATE TABLE IF NOT EXISTS auth.email_verifications (
-    user_id         BIGINT       PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+-- 6-digit email verification codes for PENDING SIGNUPS (not-yet-created users).
+-- Stores the signup request (email + password_hash) until email is verified.
+-- On verification, the user is created in auth.users.
+CREATE TABLE IF NOT EXISTS auth.pending_signups (
+    email           CITEXT       PRIMARY KEY,
+    password_hash   TEXT         NOT NULL,
     code_hash       TEXT         NOT NULL,
+    code_attempts   INTEGER      NOT NULL DEFAULT 0,
     expires_at      TIMESTAMPTZ  NOT NULL,
-    attempts        INTEGER      NOT NULL DEFAULT 0,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_pending_signups_expires ON auth.pending_signups(expires_at);
+
+-- Password reset tokens. SHA-256 hash of token stored (not the token itself).
+CREATE TABLE IF NOT EXISTS auth.password_reset_tokens (
+    token_hash      TEXT         PRIMARY KEY,
+    user_id         BIGINT       NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    token_secret    TEXT         NOT NULL,  -- salted hash, used to verify token submission
+    expires_at      TIMESTAMPTZ  NOT NULL,
+    used_at         TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_reset_tokens_user    ON auth.password_reset_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_reset_tokens_expires ON auth.password_reset_tokens(expires_at);
 """
 
 # Idempotent migrations for existing deployments — ALTER IF NOT EXISTS

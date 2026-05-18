@@ -47,11 +47,32 @@ _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 # never change at runtime.
 _TEMPLATE_CACHE: dict[str, str] = {}
 
+# EY logo bytes loaded once at import. CID-attached to every outgoing
+# branded email so the <img src="cid:ey-logo"> tag renders inline in
+# Gmail / Outlook / Apple Mail. data: URIs and <style> blocks are stripped
+# by major clients; CID attachments are the only reliable cross-client
+# inline-image method.
+_EY_LOGO_PATH = _TEMPLATES_DIR / "ey-logo.png"
+_EY_LOGO_BYTES: bytes | None = None
+try:
+    _EY_LOGO_BYTES = _EY_LOGO_PATH.read_bytes()
+except FileNotFoundError:
+    log.warning(f"[email] EY logo missing at {_EY_LOGO_PATH} — emails will fall back to text branding")
+
 
 def _load_template(name: str) -> str:
     if name not in _TEMPLATE_CACHE:
         path = _TEMPLATES_DIR / name
-        _TEMPLATE_CACHE[name] = path.read_text(encoding="utf-8")
+        if not path.exists():
+            log.error(f"[email] template not found: {path}")
+            raise FileNotFoundError(f"Email template not found: {name} at {path}")
+        try:
+            content = path.read_text(encoding="utf-8")
+            _TEMPLATE_CACHE[name] = content
+            log.debug(f"[email] loaded template: {name} ({len(content)} bytes)")
+        except Exception as e:
+            log.error(f"[email] failed to load template {name}: {e}")
+            raise
     return _TEMPLATE_CACHE[name]
 
 
@@ -73,8 +94,12 @@ def smtp_configured() -> bool:
 
 
 def _send(to: str, subject: str, html_body: str, text_body: str) -> bool:
-    """Send a multipart (text + HTML) email via SMTP. Returns True on
-    success, False on any failure (logged). Never raises."""
+    """Send a multipart (text + HTML + inline EY logo) email via SMTP.
+    Returns True on success, False on any failure (logged). Never raises.
+
+    The EY logo is always CID-attached when present on disk; the HTML
+    references it as <img src="cid:ey-logo">. This is the only image-embed
+    method that survives Gmail/Outlook stripping."""
     if not smtp_configured():
         log.warning(
             f"[email] SMTP not configured - would have sent '{subject}' to {to}. "
@@ -96,6 +121,19 @@ def _send(to: str, subject: str, html_body: str, text_body: str) -> bool:
     # text fallback first, then HTML alternative — RFC-compliant order.
     msg.set_content(text_body)
     msg.add_alternative(html_body, subtype="html")
+
+    # Attach the EY logo as an inline image referenced by <img src="cid:ey-logo">.
+    # add_related on the HTML alternative wraps it in multipart/related so
+    # clients treat the image as inline, not as a downloadable attachment.
+    if _EY_LOGO_BYTES is not None:
+        html_part = msg.get_payload()[-1]
+        html_part.add_related(
+            _EY_LOGO_BYTES,
+            maintype="image",
+            subtype="png",
+            cid="ey-logo",
+            filename="ey-logo.png",
+        )
 
     try:
         with smtplib.SMTP(host, port, timeout=15) as server:
@@ -150,3 +188,48 @@ def send_admin_new_signup(*, admin_email: str, user_email: str) -> bool:
         html_body=html,
         text_body=text,
     )
+
+
+def send_password_reset_email(*, to_email: str, reset_token: str) -> bool:
+    """Send a password reset link to the user."""
+    try:
+        web_url = os.environ.get("PUBLIC_WEB_URL", "http://localhost:3000").rstrip("/")
+        reset_link = f"{web_url}/reset-password?token={reset_token}"
+        
+        log.debug(f"[email] preparing password reset email: to={to_email}, link={reset_link[:50]}...")
+        
+        # Load and render HTML template
+        template = _load_template("password_reset.html")
+        html = _render(template, reset_link=reset_link)
+        
+        if reset_link not in html:
+            log.warning(f"[email] reset_link NOT found in rendered HTML - template rendering may have failed")
+        
+        text = (
+            f"Reset your Express FM password\n\n"
+            f"You requested a password reset. Click or copy this link:\n"
+            f"{reset_link}\n\n"
+            f"This link expires in 1 hour.\n\n"
+            f"If you didn't request this, ignore this email.\n\n"
+            f"---\n"
+            f"EY · Engagement Intelligence Platform"
+        )
+        
+        log.debug(f"[email] sending password reset email to {to_email}")
+        result = _send(
+            to=to_email,
+            subject="Reset your Express FM password",
+            html_body=html,
+            text_body=text,
+        )
+        
+        if result:
+            log.info(f"[email] ✓ password reset email sent successfully to {to_email}")
+        else:
+            log.warning(f"[email] ✗ password reset email send returned False for {to_email}")
+        
+        return result
+        
+    except Exception as exc:
+        log.exception(f"[email] EXCEPTION in send_password_reset_email: {exc}")
+        return False

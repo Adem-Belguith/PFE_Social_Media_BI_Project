@@ -16,6 +16,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [config, setConfig] = useState<AuthConfig | null>(null);
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
@@ -27,22 +28,18 @@ export default function LoginPage() {
       .catch(() => setConfig({ captcha_enabled: false, captcha_provider: null, captcha_site_key: "", email_verification_enabled: false }));
   }, []);
 
-  // Lazy hCaptcha script — only injected when the site key is configured.
-  // Defines window.onHCaptchaLogin as the data-callback the widget invokes.
+  // Lazy reCAPTCHA v3 script
   useEffect(() => {
-    if (!config?.captcha_enabled || !config.captcha_site_key) return;
-    if (document.getElementById("hcaptcha-script")) {
-      (window as unknown as { onHCaptchaLogin?: (t: string) => void }).onHCaptchaLogin = (t) => setCaptchaToken(t);
-      return;
-    }
+    const siteKey = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY;
+    if (!siteKey) return;
+    if (document.getElementById("recaptcha-script")) return;
     const script = document.createElement("script");
-    script.id = "hcaptcha-script";
-    script.src = "https://js.hcaptcha.com/1/api.js";
+    script.id = "recaptcha-script";
+    script.src = `https://www.google.com/recaptcha/api.js?render=${siteKey}`;
     script.async = true;
     script.defer = true;
     document.head.appendChild(script);
-    (window as unknown as { onHCaptchaLogin?: (t: string) => void }).onHCaptchaLogin = (t) => setCaptchaToken(t);
-  }, [config]);
+  }, []);
 
   // If already signed in, kick to home.
   useEffect(() => {
@@ -51,20 +48,32 @@ export default function LoginPage() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (config?.captcha_enabled && !captchaToken) {
-      setError("Please complete the CAPTCHA challenge.");
-      return;
-    }
     setSubmitting(true);
+    setVerifying(true);
     setError(null);
+    
+    // Get reCAPTCHA token if enabled
+    let token: string | undefined;
+    const siteKey = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY;
+    if (siteKey && (window as any).grecaptcha) {
+      try {
+        token = await (window as any).grecaptcha.execute(siteKey, { action: "login" });
+      } catch (err) {
+        setVerifying(false);
+        setError("reCAPTCHA error. Please try again.");
+        setSubmitting(false);
+        return;
+      }
+    }
+    
+    setVerifying(false);
+    
     try {
-      await api.login(email, password, captchaToken ?? undefined);
+      await api.login(email, password, token);
       await refresh();
       router.replace("/");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Strip the "401 Unauthorized: " prefix so the user just sees
-      // "Invalid email or password." instead of an HTTP code.
       setError(msg.replace(/^\d+\s\w+:\s*/, ""));
     } finally {
       setSubmitting(false);
@@ -77,20 +86,15 @@ export default function LoginPage() {
           dark top nav so the user has no other context for which app
           they're signing into. */}
       <Link href="/" className="flex flex-col items-center gap-3 mb-6">
-        <div className="w-20 h-20 rounded-md bg-ey-yellow flex items-center justify-center p-2 shadow-md">
-          <Image
-            src="/ey-logo.png"
-            alt="EY"
-            width={64}
-            height={64}
-            className="object-contain"
-            priority
-            unoptimized
-          />
-        </div>
-        <span className="text-sm font-medium text-ey-grey-700 tracking-wide">
-          Express FM
-        </span>
+        <Image
+          src="/EY-logo-black.png"
+          alt="EY"
+          width={80}
+          height={80}
+          className="object-contain"
+          priority
+          unoptimized
+        />
       </Link>
       <Card>
         <CardHeader>
@@ -125,12 +129,11 @@ export default function LoginPage() {
               />
             </div>
 
-            {config?.captcha_enabled && config.captcha_site_key && (
-              <div
-                className="h-captcha"
-                data-sitekey={config.captcha_site_key}
-                data-callback="onHCaptchaLogin"
-              />
+            {verifying && (
+              <div className="rounded-md border border-blue-200 bg-blue-50 text-blue-700 px-3 py-2 text-sm flex items-center gap-2">
+                <span className="inline-block w-3 h-3 bg-blue-600 rounded-full animate-pulse" />
+                Verifying…
+              </div>
             )}
 
             {error && (
@@ -144,6 +147,12 @@ export default function LoginPage() {
             </Button>
           </form>
 
+          <div className="mt-4 text-center text-xs text-muted-foreground">
+            <Link href="/forgot-password" className="text-ey-yellow hover:underline font-medium">
+              Forgot password?
+            </Link>
+          </div>
+
           <p className="mt-6 text-center text-sm text-muted-foreground">
             Don&rsquo;t have an account?{" "}
             <Link
@@ -153,6 +162,14 @@ export default function LoginPage() {
               Request access
             </Link>
           </p>
+
+          {process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY && (
+            <p className="mt-6 text-center text-xs text-muted-foreground">
+              This site is protected by reCAPTCHA and the Google{" "}
+              <a href="https://policies.google.com/privacy" className="hover:underline">Privacy Policy</a> and{" "}
+              <a href="https://policies.google.com/terms" className="hover:underline">Terms of Service</a> apply.
+            </p>
+          )}
         </CardContent>
       </Card>
     </div>

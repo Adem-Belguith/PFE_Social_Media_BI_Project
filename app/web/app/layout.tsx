@@ -3,7 +3,7 @@ import { AppShell } from "@/components/AppShell";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Express FM × EY — Engagement Intelligence",
+  title: "EY — Engagement Intelligence",
   description:
     "AI-powered content studio, engagement forecasting, best-time recommender, and editorial assistant for Express FM.",
 };
