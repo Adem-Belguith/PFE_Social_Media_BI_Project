@@ -14,6 +14,7 @@ whole call.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from datetime import datetime
@@ -30,7 +31,6 @@ log = logging.getLogger(__name__)
 RSS_FEEDS: dict[str, str] = {
     "Mosaïque FM":   "https://www.mosaiquefm.net/rss",
     "Kapitalis":     "https://kapitalis.com/tunisie/feed/",
-    "Webdo":         "https://www.webdo.tn/feed/",
     "Business News": "https://www.businessnews.com.tn/feed/",
 }
 
@@ -144,16 +144,66 @@ _BODY_SELECTORS: tuple[str, ...] = (
 _MIN_BODY_CHARS = 250
 
 
+# Known body locations inside Next.js __NEXT_DATA__ for sites we scrape.
+# Each tuple is a dotted dict-key path; first non-trivial string wins.
+# Mosaïque FM puts the full HTML body in `description` (despite the name)
+# because their CMS schema reuses one text field for both summary and body.
+_NEXT_DATA_BODY_PATHS: tuple[tuple[str, ...], ...] = (
+    ("props", "pageProps", "pagedata", "article", "description"),  # Mosaïque FM
+    ("props", "pageProps", "pagedata", "article", "content"),
+    ("props", "pageProps", "article", "content"),
+    ("props", "pageProps", "article", "body"),
+)
+
+
+def _extract_from_next_data(html: str) -> str:
+    """Pull the article body out of __NEXT_DATA__ when the site is a
+    Next.js app (Mosaïque FM, and many modern Tunisian publishers).
+
+    The hydration JSON ships in the initial HTML response — no JS execution
+    required — and contains the full article state including the body. This
+    bypasses the JS-rendered-DOM problem that defeats BeautifulSoup-only
+    scrapers on these sites.
+
+    Returns "" if the page isn't Next.js, the JSON doesn't parse, or none
+    of our known body paths resolves to a non-trivial string.
+    """
+    m = re.search(
+        r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    if not m:
+        return ""
+    try:
+        data = json.loads(m.group(1))
+    except Exception:
+        return ""
+    for path in _NEXT_DATA_BODY_PATHS:
+        node: Any = data
+        for key in path:
+            if not isinstance(node, dict):
+                node = None
+                break
+            node = node.get(key)
+        if isinstance(node, str) and len(node) > 200:
+            text = re.sub(r"<[^>]+>", " ", node)
+            return re.sub(r"\s+", " ", text).strip()
+    return ""
+
+
 async def fetch_article_body(url: str) -> str:
     """Pull the full article body from its URL.
 
     Strategy:
-      1. Try each known content selector; SCORE by paragraph text length
-      2. Pick the selector that yielded the most text (>= _MIN_BODY_CHARS)
+      0. Try Next.js __NEXT_DATA__ extraction first (handles Mosaïque FM
+         and other JS-rendered Tunisian sites that ship state in the
+         initial HTML response).
+      1. Try each known content selector; SCORE by paragraph text length.
+      2. Pick the selector that yielded the most text (>= _MIN_BODY_CHARS).
       3. Fall back to all-paragraphs-in-body if nothing scored above the
-         threshold (covers obscure WordPress themes)
-      4. Return "" if even the fallback comes up empty (the site is
-         likely JavaScript-rendered — common for Mosaïque FM)
+         threshold (covers obscure WordPress themes).
+      4. Return "" if even the fallback comes up empty.
 
     The Studio page handles "" gracefully — Gemini generates drafts from
     the title alone, with a slight quality reduction.
@@ -171,6 +221,11 @@ async def fetch_article_body(url: str) -> str:
     except Exception as exc:
         log.warning(f"[news] article fetch failed for {url}: {exc}")
         return ""
+
+    # 0. Next.js state extraction — wins on Mosaïque FM, no-op elsewhere.
+    next_body = _extract_from_next_data(resp.text)
+    if len(next_body) >= _MIN_BODY_CHARS:
+        return next_body[:4000]
 
     try:
         soup = BeautifulSoup(resp.text, "lxml")

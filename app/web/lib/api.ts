@@ -244,6 +244,16 @@ export const api = {
       body: JSON.stringify({ email, password, captcha_token: captchaToken || null }),
     }),
   logout: () => jsonFetch<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  forgotPassword: (email: string) =>
+    jsonFetch<{ ok: boolean; message: string }>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  resetPassword: (token: string, password: string) =>
+    jsonFetch<{ ok: boolean; message: string }>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
+    }),
   adminPending: () => jsonFetch<PendingUser[]>("/auth/admin/pending"),
   adminUsers: () => jsonFetch<AdminUser[]>("/auth/admin/users"),
   adminApprove: (userId: number) =>

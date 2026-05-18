@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 //   their own surface, not part of the app's nav.
 // ──────────────────────────────────────────────────────────────────────────
 
-const PUBLIC_PATHS = new Set(["/login", "/signup", "/verify-email"]);
+const PUBLIC_PATHS = new Set(["/login", "/signup", "/verify-email", "/forgot-password", "/reset-password"]);
 
 export function AppShell({ children }: { children: ReactNode }) {
   return (
@@ -112,8 +112,8 @@ function TopNav() {
           <Image
             src="/logo.png"
             alt="Engagement Intelligence"
-            width={64}
-            height={64}
+            width={48}
+            height={48}
             className="object-contain"
             priority
             unoptimized

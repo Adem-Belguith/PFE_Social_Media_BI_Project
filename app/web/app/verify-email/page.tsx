@@ -69,10 +69,15 @@ function VerifyInner() {
 
   const logoHeader = (
     <Link href="/" className="flex flex-col items-center gap-3 mb-6">
-      <div className="w-20 h-20 rounded-md bg-ey-yellow flex items-center justify-center p-2 shadow-md">
-        <Image src="/logo.png" alt="Engagement Intelligence" width={64} height={64} className="object-contain" priority unoptimized />
-      </div>
-      <span className="text-sm font-medium text-ey-grey-700 tracking-wide">Newsroom</span>
+      <Image
+        src="/logo-black.png"
+        alt="Engagement Intelligence"
+        width={80}
+        height={80}
+        className="object-contain"
+        priority
+        unoptimized
+      />
     </Link>
   );
 

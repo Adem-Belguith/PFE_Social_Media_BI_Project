@@ -130,6 +130,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         log.warning(f"[startup] NLP warmup failed (will fall back at request time): {exc}")
 
+
     yield
     log.info("[shutdown] bye")
 
@@ -148,7 +149,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE", "PUT", "PATCH"],
     allow_headers=["*"],
 )
 

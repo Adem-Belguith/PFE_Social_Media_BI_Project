@@ -31,10 +31,12 @@ from etl.db import get_conn
 
 from .captcha import captcha_enabled, verify_captcha
 from .deps import SESSION_COOKIE, current_admin, current_user
-from .email import send_admin_new_signup, send_verification_code, smtp_configured
+from .email import send_admin_new_signup, send_password_reset_email, send_verification_code, smtp_configured
 from .service import (
     SESSION_TTL_HOURS,
     CurrentUser,
+    consume_password_reset_token,
+    create_password_reset_token,
     create_session,
     create_user,
     delete_session,
@@ -43,10 +45,12 @@ from .service import (
     get_user_by_email,
     list_all_users,
     list_pending_users,
+    resend_pending_signup_code,
     set_user_status,
-    store_verification_code,
+    store_pending_signup,
     verify_email_code,
     verify_password,
+    verify_pending_signup,
 )
 
 log = logging.getLogger(__name__)
@@ -83,6 +87,15 @@ class VerifyEmailRequest(BaseModel):
 
 class ResendVerificationRequest(BaseModel):
     email: EmailStr
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    password: str = Field(..., min_length=8, max_length=128)
 
 
 class UserResponse(BaseModel):
@@ -155,10 +168,10 @@ def auth_config():
     which UI controls to render."""
     return {
         "captcha_enabled": captcha_enabled(),
-        "captcha_provider": "hcaptcha" if captcha_enabled() else None,
+        "captcha_provider": "recaptcha" if captcha_enabled() else None,
         # site key is also exposed via NEXT_PUBLIC_* at web build time;
         # echoed here as a fallback so curl-based debugging works too.
-        "captcha_site_key": os.environ.get("HCAPTCHA_SITE_KEY", ""),
+        "captcha_site_key": os.environ.get("NEXT_PUBLIC_RECAPTCHA_SITE_KEY", ""),
         # When SMTP is unconfigured, signup auto-verifies the email so
         # the demo still works end-to-end without setting up Gmail.
         "email_verification_enabled": smtp_configured(),
@@ -167,14 +180,13 @@ def auth_config():
 
 @router.post("/signup", status_code=201)
 async def signup(req: SignupRequest, request: Request):
-    """Create a pending+unverified user, send the verification code.
-
-    Flow on the front-end:
-      1. POST /auth/signup -> "check email"
-      2. user enters 6-digit code on /verify-email
-      3. POST /auth/verify-email -> flips email_verified=true; admin gets
-         notification email and the user appears in /admin's pending list
-      4. admin approves -> user can log in
+    """Store a pending signup with email verification code.
+    
+    Flow:
+      1. POST /auth/signup -> store pending signup, send verification code
+      2. User enters 6-digit code on /verify-email
+      3. POST /auth/verify-email -> create the user account
+      4. Admin reviews + approves -> user can log in
     """
     _validate_password_strength(req.password)
     if captcha_enabled():
@@ -182,37 +194,44 @@ async def signup(req: SignupRequest, request: Request):
         if not ok:
             raise HTTPException(status_code=422, detail="CAPTCHA verification failed. Please retry.")
 
+    from .service import hash_password
+    
     conn = get_conn()
     try:
-        try:
-            user_id = create_user(conn, str(req.email), req.password)
-        except ValueError:
-            raise HTTPException(status_code=409, detail="An account with that email already exists.")
-
         if smtp_configured():
-            # Generate + store a 6-digit code, then send it. Email
-            # failure is non-fatal — user can hit /resend-verification.
+            # Generate verification code and store pending signup
             code = generate_verification_code()
-            store_verification_code(conn, user_id, code)
+            password_hash = hash_password(req.password)
+            
+            try:
+                store_pending_signup(conn, str(req.email), password_hash, code)
+            except ValueError:
+                raise HTTPException(status_code=409, detail="An account with that email already exists.")
+            
+            # Send verification code email
             send_verification_code(to_email=str(req.email), code=code)
-            log.info(f"[auth] signup + code dispatched: user_id={user_id} email={req.email}")
+            log.info(f"[auth] pending signup stored + code sent: email={req.email}")
             return {
-                "id": user_id,
                 "email": str(req.email),
                 "status": "pending_verification",
                 "verification_required": True,
-                "message": "Account created. Check your email for a 6-digit verification code.",
+                "message": "Check your email for a 6-digit verification code.",
             }
         else:
-            # No SMTP — auto-verify so the demo still works without
-            # any email setup. Notification of pending admin row goes
-            # nowhere; admin will see it next time they hit /admin.
+            # No SMTP — auto-create and verify the user for demo mode
+            try:
+                user_id = create_user(conn, str(req.email), req.password)
+            except ValueError:
+                raise HTTPException(status_code=409, detail="An account with that email already exists.")
+            
+            # Auto-verify
             cur = conn.cursor()
             try:
                 cur.execute("UPDATE auth.users SET email_verified = TRUE WHERE id = %s", (user_id,))
                 conn.commit()
             finally:
                 cur.close()
+            
             log.info(f"[auth] signup auto-verified (no SMTP): user_id={user_id} email={req.email}")
             return {
                 "id": user_id,
@@ -227,11 +246,11 @@ async def signup(req: SignupRequest, request: Request):
 
 @router.post("/verify-email")
 def verify_email(req: VerifyEmailRequest):
-    """Confirm the user's email with the 6-digit code from signup.
-    On success: notify admin so the request shows up in /admin."""
+    """Verify email with the 6-digit code from a pending signup.
+    On success: create the user account and notify admin."""
     conn = get_conn()
     try:
-        ok, reason = verify_email_code(conn, str(req.email), req.code)
+        ok, reason = verify_pending_signup(conn, str(req.email), req.code)
         if not ok:
             raise HTTPException(status_code=422, detail=reason)
 
@@ -245,23 +264,21 @@ def verify_email(req: VerifyEmailRequest):
 
 @router.post("/resend-verification")
 def resend_verification(req: ResendVerificationRequest):
-    """Re-send the verification code (rotated, NOT the same one).
-    Always returns 200 — never confirms whether an email exists."""
+    """Re-send the verification code to a pending signup (rotated code).
+    Always returns 200 — never confirms whether a pending signup exists."""
     if not smtp_configured():
-        return {"ok": True, "message": "If the address is registered, a code will arrive shortly."}
+        return {"ok": True, "message": "If a signup is pending, a code will arrive shortly."}
+    
     conn = get_conn()
     try:
-        user = get_user_by_email(conn, str(req.email))
-        # Return success regardless of whether the user exists — leaking
-        # account existence here would defeat the same protection on /login.
-        if user is None or user.get("email_verified"):
-            return {"ok": True, "message": "If the address is registered, a code will arrive shortly."}
         code = generate_verification_code()
-        store_verification_code(conn, user["id"], code)
-        send_verification_code(to_email=str(req.email), code=code)
+        ok, reason = resend_pending_signup_code(conn, str(req.email), code)
+        if ok:
+            # Actually send the email
+            send_verification_code(to_email=str(req.email), code=code)
     finally:
         conn.close()
-    return {"ok": True, "message": "A new verification code has been sent."}
+    return {"ok": True, "message": "If a signup is pending, a new code will arrive shortly."}
 
 
 @router.post("/login")
@@ -318,6 +335,80 @@ def logout(request: Request, response: Response):
             conn.close()
     _clear_session_cookie(response)
     return {"ok": True}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Password reset flow
+# ─────────────────────────────────────────────────────────────────────────────
+@router.post("/forgot-password")
+def forgot_password(req: ForgotPasswordRequest):
+    """Request a password reset link. Email is sent with a reset token.
+    Always returns 200 — never confirms whether email exists."""
+    log.debug(f"[auth] forgot-password called: email={req.email}")
+    
+    if not smtp_configured():
+        log.error("[auth] forgot-password called but SMTP not configured - cannot send emails")
+        return {"ok": True, "message": "If the email is registered, a reset link will be sent shortly."}
+    
+    conn = get_conn()
+    try:
+        user = get_user_by_email(conn, str(req.email))
+        if user is not None:
+            log.info(f"[auth] found user for password reset: user_id={user['id']} email={user['email']}")
+            try:
+                raw_token = create_password_reset_token(conn, user["id"])
+                email_sent = send_password_reset_email(to_email=user["email"], reset_token=raw_token)
+                if email_sent:
+                    log.info(f"[auth] ✓ password reset email sent: user_id={user['id']} email={user['email']}")
+                else:
+                    log.warning(f"[auth] ✗ password reset email FAILED: user_id={user['id']} email={user['email']}")
+            except Exception as exc:
+                log.exception(f"[auth] EXCEPTION during password reset: {exc}")
+        else:
+            # Email isn't a confirmed user. Common case: signup started but
+            # the 6-digit verification code was never entered (or expired).
+            # Silently no-op'ing here is a dead-end UX — the user can never
+            # log in AND never reset, with no signal why. Instead, if the
+            # email IS in pending_signups, rotate a fresh verification code
+            # so the user can complete signup naturally. External response
+            # stays generic to avoid leaking user-existence either way.
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    "SELECT 1 FROM auth.pending_signups WHERE email = %s",
+                    (str(req.email).lower(),),
+                )
+                is_pending = cur.fetchone() is not None
+            finally:
+                cur.close()
+            if is_pending:
+                code = generate_verification_code()
+                resend_pending_signup_code(conn, str(req.email), code)
+                send_verification_code(to_email=str(req.email), code=code)
+                log.info(f"[auth] pending-signup detected on forgot-password — resent verification code to {req.email}")
+            else:
+                log.debug(f"[auth] no user and no pending signup for forgot-password: email={req.email}")
+    finally:
+        conn.close()
+
+    return {"ok": True, "message": "If the email is registered, a reset link will be sent shortly."}
+
+
+@router.post("/reset-password")
+def reset_password(req: ResetPasswordRequest):
+    """Reset password using a token from the forgot-password email."""
+    _validate_password_strength(req.password)
+    
+    conn = get_conn()
+    try:
+        ok, reason = consume_password_reset_token(conn, req.token, req.password)
+        if not ok:
+            raise HTTPException(status_code=422, detail=reason)
+        log.info(f"[auth] password reset successful via token")
+    finally:
+        conn.close()
+    
+    return {"ok": True, "message": "Password reset successful. You can now sign in."}
 
 
 @router.get("/me", response_model=UserResponse)
@@ -418,8 +509,14 @@ def unblock_user(user_id: int, admin: CurrentUser = Depends(current_admin)):
 def delete_user_endpoint(user_id: int, admin: CurrentUser = Depends(current_admin)):
     if user_id == admin.id:
         raise HTTPException(status_code=400, detail="You can't delete your own account.")
+    
+    # Prevent deleting the bootstrap admin
+    bootstrap_admin_email = os.environ.get("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
     conn = get_conn()
     try:
+        user_to_delete = get_user_by_email(conn, bootstrap_admin_email) if bootstrap_admin_email else None
+        if user_to_delete and user_to_delete["id"] == user_id:
+            raise HTTPException(status_code=400, detail="Cannot delete the bootstrap admin account.")
         delete_user(conn, user_id)
     finally:
         conn.close()

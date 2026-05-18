@@ -17,6 +17,7 @@ export default function SignupPage() {
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const [config, setConfig] = useState<AuthConfig | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
@@ -25,25 +26,18 @@ export default function SignupPage() {
     api.authConfig().then(setConfig).catch(() => setConfig({ captcha_enabled: false, captcha_provider: null, captcha_site_key: "", email_verification_enabled: false }));
   }, []);
 
-  // hCaptcha widget — loaded lazily and only when enabled. Done inline
-  // here (without the @hcaptcha/react-hcaptcha package) to keep deps
-  // small. We script-inject the hCaptcha JS once and define the global
-  // callback that the widget invokes on success.
+  // reCAPTCHA v3 script — load it
   useEffect(() => {
-    if (!config?.captcha_enabled || !config.captcha_site_key) return;
-    if (document.getElementById("hcaptcha-script")) return;
+    const siteKey = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY;
+    if (!siteKey) return;
+    if (document.getElementById("recaptcha-script")) return;
     const script = document.createElement("script");
-    script.id = "hcaptcha-script";
-    script.src = "https://js.hcaptcha.com/1/api.js";
+    script.id = "recaptcha-script";
+    script.src = `https://www.google.com/recaptcha/api.js?render=${siteKey}`;
     script.async = true;
     script.defer = true;
     document.head.appendChild(script);
-
-    // hCaptcha's data-callback expects a global named function.
-    (window as unknown as { onHCaptchaSuccess?: (t: string) => void }).onHCaptchaSuccess = (
-      token: string
-    ) => setCaptchaToken(token);
-  }, [config]);
+  }, []);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -52,13 +46,27 @@ export default function SignupPage() {
       setError("Passwords don't match.");
       return;
     }
-    if (config?.captcha_enabled && !captchaToken) {
-      setError("Please complete the CAPTCHA challenge.");
-      return;
-    }
     setSubmitting(true);
+    setVerifying(true);
+    
+    // Get reCAPTCHA token if enabled
+    let token: string | undefined;
+    const siteKey = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY;
+    if (siteKey && (window as any).grecaptcha) {
+      try {
+        token = await (window as any).grecaptcha.execute(siteKey, { action: "signup" });
+      } catch (err) {
+        setVerifying(false);
+        setError("reCAPTCHA error. Please try again.");
+        setSubmitting(false);
+        return;
+      }
+    }
+    
+    setVerifying(false);
+    
     try {
-      const r = await api.signup(email, password, captchaToken ?? undefined);
+      const r = await api.signup(email, password, token);
       // If the API issued a verification code, send the user to the
       // /verify-email page with the email prefilled. Otherwise (no SMTP
       // configured) the signup already pre-verified — show the
@@ -80,10 +88,15 @@ export default function SignupPage() {
     return (
       <div className="max-w-md mx-auto mt-10 px-4">
         <Link href="/" className="flex flex-col items-center gap-3 mb-6">
-          <div className="w-20 h-20 rounded-md bg-ey-yellow flex items-center justify-center p-2 shadow-md">
-            <Image src="/logo.png" alt="Engagement Intelligence" width={64} height={64} className="object-contain" priority unoptimized />
-          </div>
-          <span className="text-sm font-medium text-ey-grey-700 tracking-wide">Newsroom</span>
+          <Image
+            src="/logo-black.png"
+            alt="Engagement Intelligence"
+            width={80}
+            height={80}
+            className="object-contain"
+            priority
+            unoptimized
+          />
         </Link>
         <Card className="border-l-4 border-l-ey-yellow">
           <CardHeader>
@@ -111,10 +124,15 @@ export default function SignupPage() {
   return (
     <div className="max-w-md mx-auto mt-10 px-4">
       <Link href="/" className="flex flex-col items-center gap-3 mb-6">
-        <div className="w-20 h-20 rounded-md bg-ey-yellow flex items-center justify-center p-2 shadow-md">
-          <Image src="/logo.png" alt="Engagement Intelligence" width={64} height={64} className="object-contain" priority unoptimized />
-        </div>
-        <span className="text-sm font-medium text-ey-grey-700 tracking-wide">Newsroom</span>
+        <Image
+          src="/logo-black.png"
+          alt="Engagement Intelligence"
+          width={80}
+          height={80}
+          className="object-contain"
+          priority
+          unoptimized
+        />
       </Link>
       <Card>
         <CardHeader>
@@ -165,12 +183,11 @@ export default function SignupPage() {
               />
             </div>
 
-            {config?.captcha_enabled && config.captcha_site_key && (
-              <div
-                className="h-captcha mt-2"
-                data-sitekey={config.captcha_site_key}
-                data-callback="onHCaptchaSuccess"
-              />
+            {verifying && (
+              <div className="rounded-md border border-blue-200 bg-blue-50 text-blue-700 px-3 py-2 text-sm flex items-center gap-2">
+                <span className="inline-block w-3 h-3 bg-blue-600 rounded-full animate-pulse" />
+                Verifying…
+              </div>
             )}
 
             {error && (
@@ -193,6 +210,14 @@ export default function SignupPage() {
               Sign in
             </Link>
           </p>
+
+          {process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY && (
+            <p className="mt-6 text-center text-xs text-muted-foreground">
+              This site is protected by reCAPTCHA and the Google{" "}
+              <a href="https://policies.google.com/privacy" className="hover:underline">Privacy Policy</a> and{" "}
+              <a href="https://policies.google.com/terms" className="hover:underline">Terms of Service</a> apply.
+            </p>
+          )}
         </CardContent>
       </Card>
     </div>

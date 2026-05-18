@@ -222,8 +222,9 @@ services:
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       SESSION_TTL_HOURS:        ${SESSION_TTL_HOURS:-168}
       COOKIE_SECURE:            ${COOKIE_SECURE:-false}
-      HCAPTCHA_SITE_KEY:        ${HCAPTCHA_SITE_KEY:-}
-      HCAPTCHA_SECRET:          ${HCAPTCHA_SECRET:-}
+      # reCAPTCHA v3 (Google invisible verification)
+      NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY:-}
+      RECAPTCHA_SECRET:               ${RECAPTCHA_SECRET:-}
       # Gemini API key for /chat and /generate-post. Read from your
       # local .env; blank value means the AI endpoints return a clean
       # 503 with a setup-hint message instead of crashing.
@@ -266,9 +267,9 @@ services:
       dockerfile: Dockerfile.web
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8001}
-        # hCaptcha site key — public, baked into the static bundle so
-        # the signup form can render the widget. Leave blank to disable.
-        NEXT_PUBLIC_HCAPTCHA_SITE_KEY: ${NEXT_PUBLIC_HCAPTCHA_SITE_KEY:-}
+        # reCAPTCHA v3 site key — public, baked into the static bundle so
+        # the signup/login forms can render the verification script. Leave blank to disable.
+        NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY:-}
     image: newsroom-web:latest
     ports:
       - "3000:3000"

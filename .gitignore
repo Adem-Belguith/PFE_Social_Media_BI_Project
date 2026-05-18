@@ -3,6 +3,9 @@
 .env.local
 .env.*.local
 
+# Claude Code local state (scheduled_tasks.lock, etc.) — never commit
+.claude/
+
 # Airflow logs and database
 airflow_db_data/
 logs/
