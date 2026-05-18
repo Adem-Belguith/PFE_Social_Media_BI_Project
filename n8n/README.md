@@ -49,7 +49,17 @@ Workflows need a connection to the warehouse to write alerts:
    rather paste than upload).*
 3. Open the imported workflow, verify the **Postgres** node is bound to
    the `Express FM warehouse` credential (n8n shows a red badge if not).
-4. Top-right toggle → **Active** = ON.
+4. **Important gotcha — remove the `id` row:** when n8n imports the
+   Postgres node, the "Map Each Column Manually" mode auto-populates
+   every column it sees in the table schema, **including the `id`
+   primary key (defaulted to `0`)**. If you leave it, the first insert
+   succeeds with `id=0` and every subsequent insert fails with a
+   duplicate-key error. To fix: open the Postgres node → scroll to
+   **Values to Send** → hover the `id` row → click the trash icon on
+   its left to remove it. The list must contain exactly 8 rows:
+   `dag_id`, `task_id`, `run_id`, `logical_date`, `severity`,
+   `error_message`, `source`, `payload`. Then **Save** + **Publish**.
+5. Top-right **Publish** → orange **Publish** in the modal.
 
 That's it — the webhook is now live at:
 
