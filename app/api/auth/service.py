@@ -23,7 +23,7 @@ import logging
 import os
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
@@ -101,7 +101,7 @@ def create_session(
     sees the SHA-256 hash.
     """
     raw_token = secrets.token_urlsafe(32)
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=SESSION_TTL_HOURS)
+    expires_at = datetime.now(UTC) + timedelta(hours=SESSION_TTL_HOURS)
     cur = conn.cursor()
     try:
         cur.execute(
@@ -331,7 +331,7 @@ def store_verification_code(conn, user_id: int, code: str) -> None:
     """Upsert a verification code for the user. Replaces any prior code
     (so 'resend' doesn't accumulate stale rows)."""
     code_hash = hashlib.sha256(code.encode()).hexdigest()
-    expires = datetime.now(timezone.utc) + timedelta(minutes=VERIFICATION_TTL_MIN)
+    expires = datetime.now(UTC) + timedelta(minutes=VERIFICATION_TTL_MIN)
     cur = conn.cursor()
     try:
         cur.execute(
@@ -376,7 +376,7 @@ def verify_email_code(conn, email: str, code: str) -> tuple[bool, str]:
 
         if attempts >= VERIFICATION_MAX_ATTEMPTS:
             return False, "Too many failed attempts. Request a new code."
-        if expires_at < datetime.now(timezone.utc):
+        if expires_at < datetime.now(UTC):
             return False, "Verification code has expired. Request a new one."
 
         if hashlib.sha256(code.encode()).hexdigest() != code_hash:
@@ -413,15 +413,15 @@ def store_pending_signup(conn, email: str, password_hash: str, code: str) -> Non
     """Store a pending signup (email + password_hash + verification code).
     The user is NOT created yet — only after verify_pending_signup() succeeds."""
     code_hash = hashlib.sha256(code.encode()).hexdigest()
-    expires = datetime.now(timezone.utc) + timedelta(minutes=VERIFICATION_TTL_MIN)
-    
+    expires = datetime.now(UTC) + timedelta(minutes=VERIFICATION_TTL_MIN)
+
     cur = conn.cursor()
     try:
         # Check if email already exists in active users or pending
         cur.execute("SELECT 1 FROM auth.users WHERE email = %s", (email.lower(),))
         if cur.fetchone() is not None:
             raise ValueError("email already registered")
-        
+
         # Upsert the pending signup (replaces old code if email already has pending)
         cur.execute(
             """
@@ -454,8 +454,8 @@ def verify_pending_signup(conn, email: str, code: str) -> tuple[bool, str]:
         # Fetch the pending signup
         cur.execute(
             """
-            SELECT password_hash, code_hash, expires_at, code_attempts 
-            FROM auth.pending_signups 
+            SELECT password_hash, code_hash, expires_at, code_attempts
+            FROM auth.pending_signups
             WHERE email = %s
             """,
             (email.lower(),),
@@ -463,20 +463,20 @@ def verify_pending_signup(conn, email: str, code: str) -> tuple[bool, str]:
         row = cur.fetchone()
         if row is None:
             return False, "No pending signup for this email."
-        
+
         password_hash, code_hash, expires_at, code_attempts = row
-        
+
         if code_attempts >= VERIFICATION_MAX_ATTEMPTS:
             # Clean up the failed signup
             cur.execute("DELETE FROM auth.pending_signups WHERE email = %s", (email.lower(),))
             conn.commit()
             return False, "Too many failed attempts. Please sign up again."
-        
-        if expires_at < datetime.now(timezone.utc):
+
+        if expires_at < datetime.now(UTC):
             cur.execute("DELETE FROM auth.pending_signups WHERE email = %s", (email.lower(),))
             conn.commit()
             return False, "Verification code has expired. Please sign up again."
-        
+
         if hashlib.sha256(code.encode()).hexdigest() != code_hash:
             cur.execute(
                 "UPDATE auth.pending_signups SET code_attempts = code_attempts + 1 WHERE email = %s",
@@ -484,7 +484,7 @@ def verify_pending_signup(conn, email: str, code: str) -> tuple[bool, str]:
             )
             conn.commit()
             return False, "Incorrect code."
-        
+
         # Code is valid! Create the user now
         cur.execute(
             """
@@ -495,7 +495,7 @@ def verify_pending_signup(conn, email: str, code: str) -> tuple[bool, str]:
             (email.lower(), password_hash),
         )
         user_id = cur.fetchone()[0]
-        
+
         # Delete the pending signup record
         cur.execute("DELETE FROM auth.pending_signups WHERE email = %s", (email.lower(),))
         conn.commit()
@@ -510,8 +510,8 @@ def verify_pending_signup(conn, email: str, code: str) -> tuple[bool, str]:
 def resend_pending_signup_code(conn, email: str, code: str) -> tuple[bool, str]:
     """Resend a verification code for a pending signup (rotated, not the same one)."""
     code_hash = hashlib.sha256(code.encode()).hexdigest()
-    expires = datetime.now(timezone.utc) + timedelta(minutes=VERIFICATION_TTL_MIN)
-    
+    expires = datetime.now(UTC) + timedelta(minutes=VERIFICATION_TTL_MIN)
+
     cur = conn.cursor()
     try:
         cur.execute(
@@ -520,10 +520,10 @@ def resend_pending_signup_code(conn, email: str, code: str) -> tuple[bool, str]:
         )
         if cur.fetchone() is None:
             return True, "If an account is pending, a code will arrive shortly."  # No leak
-        
+
         cur.execute(
             """
-            UPDATE auth.pending_signups 
+            UPDATE auth.pending_signups
             SET code_hash = %s, expires_at = %s, code_attempts = 0, created_at = NOW()
             WHERE email = %s
             """,
@@ -552,14 +552,14 @@ def create_password_reset_token(conn, user_id: int) -> str:
     raw_token = _secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
     token_secret = hashlib.sha256((_secrets.token_urlsafe(32)).encode()).hexdigest()
-    
-    expires = datetime.now(timezone.utc) + timedelta(hours=PASSWORD_RESET_TTL_HOURS)
-    
+
+    expires = datetime.now(UTC) + timedelta(hours=PASSWORD_RESET_TTL_HOURS)
+
     cur = conn.cursor()
     try:
         # Delete any old reset tokens for this user
         cur.execute("DELETE FROM auth.password_reset_tokens WHERE user_id = %s", (user_id,))
-        
+
         # Insert new token
         cur.execute(
             """
@@ -581,13 +581,13 @@ def verify_password_reset_token(conn, raw_token: str) -> tuple[int | None, str]:
     """Verify a password reset token. Returns (user_id, reason).
     user_id is None on failure."""
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
-    
+
     cur = conn.cursor()
     try:
         cur.execute(
             """
-            SELECT user_id, expires_at, used_at 
-            FROM auth.password_reset_tokens 
+            SELECT user_id, expires_at, used_at
+            FROM auth.password_reset_tokens
             WHERE token_hash = %s
             """,
             (token_hash,),
@@ -595,15 +595,15 @@ def verify_password_reset_token(conn, raw_token: str) -> tuple[int | None, str]:
         row = cur.fetchone()
         if row is None:
             return None, "Invalid reset token."
-        
+
         user_id, expires_at, used_at = row
-        
+
         if used_at is not None:
             return None, "Reset token already used."
-        
-        if expires_at < datetime.now(timezone.utc):
+
+        if expires_at < datetime.now(UTC):
             return None, "Reset token has expired."
-        
+
         return user_id, "Valid"
     finally:
         cur.close()
@@ -616,11 +616,11 @@ def consume_password_reset_token(conn, raw_token: str, new_password: str) -> tup
     user_id, reason = verify_password_reset_token(conn, raw_token)
     if user_id is None:
         return False, reason
-    
+
     # Update password and mark token as used
     new_password_hash = hash_password(new_password)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
-    
+
     cur = conn.cursor()
     try:
         cur.execute(
