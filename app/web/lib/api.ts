@@ -104,14 +104,40 @@ async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(`${API_URL}${path}`, {
     headers: { "Content-Type": "application/json" },
     cache: "no-store",
+    // Send + accept the session cookie cross-origin (web:3000 → api:8001).
+    // FastAPI's CORS middleware is configured with allow_credentials=true
+    // and explicit origins (not "*") so this is safe.
+    credentials: "include",
     ...init,
   });
   if (!r.ok) {
     let detail = await r.text();
     try { detail = JSON.parse(detail).detail ?? detail; } catch { /* keep text */ }
-    throw new Error(`${r.status} ${r.statusText}: ${detail}`);
+    const err = new Error(`${r.status} ${r.statusText}: ${detail}`) as Error & { status: number };
+    err.status = r.status;
+    throw err;
   }
   return r.json() as Promise<T>;
+}
+
+// ── Auth types ────────────────────────────────────────────────────────────
+export interface AuthUser {
+  id: number;
+  email: string;
+  role: "user" | "admin";
+  status: "pending" | "approved" | "rejected";
+}
+
+export interface AuthConfig {
+  captcha_enabled: boolean;
+  captcha_provider: "hcaptcha" | null;
+  captcha_site_key: string;
+}
+
+export interface PendingUser {
+  id: number;
+  email: string;
+  created_at: string;
 }
 
 // ── AI assistant types (Phase 4.7) ────────────────────────────────────────
@@ -174,6 +200,27 @@ export interface ChatResponse {
 }
 
 export const api = {
+  // ── Auth ────────────────────────────────────────────────────────────────
+  authConfig: () => jsonFetch<AuthConfig>("/auth/config"),
+  me: () => jsonFetch<AuthUser>("/auth/me"),
+  signup: (email: string, password: string, captchaToken?: string) =>
+    jsonFetch<{ id: number; email: string; status: string; message: string }>("/auth/signup", {
+      method: "POST",
+      body: JSON.stringify({ email, password, captcha_token: captchaToken || null }),
+    }),
+  login: (email: string, password: string) =>
+    jsonFetch<AuthUser>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  logout: () => jsonFetch<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  adminPending: () => jsonFetch<PendingUser[]>("/auth/admin/pending"),
+  adminApprove: (userId: number) =>
+    jsonFetch<{ ok: boolean }>(`/auth/admin/approve/${userId}`, { method: "POST" }),
+  adminReject: (userId: number) =>
+    jsonFetch<{ ok: boolean }>(`/auth/admin/reject/${userId}`, { method: "POST" }),
+
+  // ── Product ─────────────────────────────────────────────────────────────
   health: () => jsonFetch<{ status: string; model_loaded: boolean }>("/health"),
   modelInfo: () => jsonFetch<ModelInfo>("/model-info"),
   categories: () => jsonFetch<CategoriesResponse>("/categories"),

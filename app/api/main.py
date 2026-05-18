@@ -50,9 +50,11 @@ except ImportError:
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from etl.db import test_connection
+from etl.db import get_conn, test_connection
 
 from . import inference, metrics
+from .auth.routes import router as auth_router
+from .auth.schema import ensure_auth_schema
 from .schemas import (
     CategoriesResponse,
     ChatRequest,
@@ -87,6 +89,20 @@ async def lifespan(app: FastAPI):
     """Load the model bundle + warm the NLP pipelines at startup; if
     anything fails, the API stays up in degraded mode so /health and
     /model-info still respond honestly."""
+    # Auth schema first — schema is required for ANY request that hits
+    # an authenticated endpoint, and we want to bootstrap the admin user
+    # before serving traffic. Failure here is fatal (the API is unusable
+    # without auth tables once we gate routes behind login).
+    log.info("[startup] ensuring auth schema + bootstrap admin")
+    try:
+        conn = get_conn()
+        try:
+            ensure_auth_schema(conn)
+        finally:
+            conn.close()
+    except Exception as exc:
+        log.exception(f"[startup] auth schema setup failed: {exc}")
+
     log.info("[startup] loading engagement @production from MLflow")
     bundle = inference.load_production()
     if bundle is None:
@@ -135,6 +151,12 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+# Auth router — /auth/signup, /login, /logout, /me, /admin/pending,
+# /admin/approve/:id, /admin/reject/:id. Mounted before the product
+# endpoints so the dependency-injected current_user resolver is
+# registered first.
+app.include_router(auth_router)
 
 # Prometheus /metrics — must be installed AFTER routes are declared on
 # some FastAPI versions, but the instrumentator handles either order. Doing

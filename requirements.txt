@@ -93,6 +93,17 @@ httpx>=0.27,<1
 # for prediction count + model loads in app/api/metrics.py.
 prometheus-fastapi-instrumentator>=7.0,<8
 
+# ── Auth (Phase 5) ───────────────────────────────────────────────────────────
+# Password hashing — bcrypt under passlib's PasswordContext so future
+# algorithm rotations don't break existing hashes. Used by app/api/auth/.
+# python-multipart is needed by FastAPI to parse form bodies on the
+# auth endpoints (the frontend can POST JSON, but we accept either).
+passlib[bcrypt]>=1.7,<2
+python-multipart>=0.0.20,<1
+# email-validator backs pydantic's EmailStr — without it, importing
+# any schema that uses EmailStr fails with ImportError at app startup.
+email-validator>=2,<3
+
 # ── AI assistant — Phase 4.7 (Gemini + Tunisian news intelligence) ──────────
 # Phase 4.7 (the "Content Studio" + AI chat) wraps an LLM around the
 # already-computed Express FM data so editors can: (a) browse latest

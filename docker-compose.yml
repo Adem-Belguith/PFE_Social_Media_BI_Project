@@ -216,6 +216,14 @@ services:
       # Allow the Next.js dev server (host:3000) AND the dockerised web
       # container (web:3000). Comma-separated.
       ALLOWED_ORIGINS: http://localhost:3000,http://127.0.0.1:3000,http://web:3000
+      # Auth (Phase 5) — bootstrap admin runs at startup; session config
+      # gates the cookie. See .env.example for guidance.
+      BOOTSTRAP_ADMIN_EMAIL:    ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      SESSION_TTL_HOURS:        ${SESSION_TTL_HOURS:-168}
+      COOKIE_SECURE:            ${COOKIE_SECURE:-false}
+      HCAPTCHA_SITE_KEY:        ${HCAPTCHA_SITE_KEY:-}
+      HCAPTCHA_SECRET:          ${HCAPTCHA_SECRET:-}
     ports:
       - "8001:8000"  # 8001 on host (8000 is a common dev-tool port collision)
     volumes:
@@ -244,6 +252,9 @@ services:
       dockerfile: Dockerfile.web
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8001}
+        # hCaptcha site key — public, baked into the static bundle so
+        # the signup form can render the widget. Leave blank to disable.
+        NEXT_PUBLIC_HCAPTCHA_SITE_KEY: ${NEXT_PUBLIC_HCAPTCHA_SITE_KEY:-}
     image: expressfm-web:latest
     ports:
       - "3000:3000"
