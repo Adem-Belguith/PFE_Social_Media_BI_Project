@@ -73,23 +73,11 @@ function PredictionCard({ result }: Props) {
           <span>{pct(trackMax, 0)}</span>
         </div>
 
-        <details className="mt-6 text-xs text-muted-foreground">
-          <summary className="cursor-pointer hover:text-ey-black select-none">
-            How this prediction was made
-          </summary>
-          <div className="mt-2 pl-3 border-l-2 border-ey-grey-100 space-y-1 text-[11px]">
-            <div>
-              <span className="text-muted-foreground">Predictor: </span>
-              <strong className="text-ey-black">{result.model_algorithm}</strong>{" "}
-              <span className="text-muted-foreground">{result.model_version}</span>
-            </div>
-            <div>
-              The shaded band represents the {coverage}% range where the
-              actual engagement rate is expected to fall &mdash; built
-              from a held-out validation set, not just modeled.
-            </div>
-          </div>
-        </details>
+        <p className="mt-6 text-xs text-muted-foreground">
+          The shaded band represents the range where the actual engagement
+          rate is expected to fall, with {coverage}% confidence based on
+          performance against held-out historical posts.
+        </p>
       </CardContent>
     </Card>
   );

@@ -117,10 +117,10 @@ function StudioInner() {
           Content studio
         </h1>
         <p className="mt-1 text-muted-foreground">
-          AI generates platform-tuned drafts from any news article — grounded
-          in Express FM's own performance data (top programs, best slots,
-          recent viral patterns). Then score any draft against the engagement
-          model for a predicted ER + best posting slot.
+          Generate platform-ready drafts from any news article &mdash;
+          tailored to Express FM&rsquo;s voice, programs, and what&rsquo;s
+          performed best historically. One click on a draft sends it to
+          the predictor for a forecast and best posting time.
         </p>
       </div>
 
