@@ -1,0 +1,19 @@
+# Auto-provision the Newsroom dashboard(s) on Grafana start.
+#
+# Tells Grafana to scan /var/lib/grafana/dashboards for any *.json file
+# and import each one. Reflects file edits live (foldersFromFilesStructure
+# disabled — we only have one dashboard so no folder structure needed).
+
+apiVersion: 1
+
+providers:
+  - name: Newsroom
+    orgId: 1
+    folder: "Newsroom"
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 10
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

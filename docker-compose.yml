@@ -252,6 +252,87 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  # ── Prometheus (metrics collection) ───────────────────────────────────────
+  # UI:        http://localhost:9090
+  # Scrapes:   api:8000/metrics every 15s (config in observability/prometheus.yml)
+  # Storage:   default 15-day local TSDB in volume prometheus_data
+  #
+  # Pairs with Grafana below. The FastAPI service (api) is instrumented
+  # via prometheus_fastapi_instrumentator + app/api/metrics.py — see
+  # observability/prometheus.yml for the scrape config, and
+  # observability/grafana/dashboards/newsroom-api.json for the dashboard.
+  #
+  # If you add a new scrape target (e.g. a postgres_exporter or
+  # node_exporter), append to observability/prometheus.yml + restart this
+  # service. No image rebuild needed — config is bind-mounted.
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.console.libraries=/usr/share/prometheus/console_libraries
+      - --web.console.templates=/usr/share/prometheus/consoles
+      # Enables the "Reload config" admin endpoint at POST /-/reload,
+      # so editing observability/prometheus.yml + curl localhost:9090/-/reload
+      # picks up new scrape targets without restarting the container.
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Grafana (dashboards) ───────────────────────────────────────────────────
+  # UI:    http://localhost:3001  (port 3001 not 3000 — 3000 is the web app)
+  # Auth:  admin / admin on first login (Grafana forces a password change
+  #        if GF_SECURITY_ADMIN_PASSWORD is left at default; set
+  #        GF_SECURITY_ALLOW_EMBEDDING=true if you want to iframe panels
+  #        into Power BI / a static page later).
+  #
+  # Auto-provisioned at boot:
+  #   - Prometheus datasource (observability/grafana/provisioning/datasources/)
+  #   - "Newsroom API — Live" dashboard from observability/grafana/dashboards/
+  #
+  # Dashboard edits done in the UI are saved to Grafana's own DB (in the
+  # grafana_data volume) — to make them reproducible across rebuilds,
+  # export the dashboard JSON back to observability/grafana/dashboards/
+  # and commit. The provisioner re-reads files every 10s so committed
+  # changes apply without a restart.
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_INSTALL_PLUGINS: ""
+      # Auto-pick this dashboard as the home dashboard so opening
+      # localhost:3001 lands on it without clicking through.
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/newsroom-api.json
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      # Host port 3001 to avoid colliding with the Next.js web app on 3000.
+      - "3001:3000"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://localhost:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   # ── n8n (workflow automation) ─────────────────────────────────────────────
   # UI:        http://localhost:5678
   # Auth:      first-visit wizard creates an owner account (one-time).
@@ -302,3 +383,5 @@ volumes:
   mlflow_artifacts:
   api_hf_cache:
   n8n_data:
+  prometheus_data:
+  grafana_data:

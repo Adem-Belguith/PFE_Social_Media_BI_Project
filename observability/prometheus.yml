@@ -1,0 +1,61 @@
+# Prometheus scrape config for the Newsroom stack.
+#
+# Mounted read-only into the prometheus container at
+# /etc/prometheus/prometheus.yml. Reload by restarting the container:
+#   docker compose restart prometheus
+#
+# Currently scrapes:
+#   - The FastAPI inference service at api:8000/metrics
+#
+# To add a target (e.g. a node_exporter for host metrics):
+#   1. Run the exporter as a docker compose service exposing /metrics
+#   2. Add a new entry under scrape_configs with that service name
+#   3. docker compose restart prometheus
+
+global:
+  scrape_interval:     15s    # How often to scrape targets
+  evaluation_interval: 15s    # How often to evaluate alerting rules
+  external_labels:
+    project: newsroom
+    env:     dev
+
+scrape_configs:
+  # ── FastAPI inference + AI assistant API ──────────────────────────────────
+  # The instrumentator in app/api/metrics.py exposes:
+  #   - http_requests_total / http_request_duration_seconds (standard)
+  #   - newsroom_predictions_total{endpoint}
+  #   - newsroom_model_loads_total{outcome}
+  #   - newsroom_active_model_version_info{model_version,algorithm}
+  #   - newsroom_news_fetch_seconds{endpoint}
+  #   - newsroom_gemini_calls_total{endpoint,outcome}
+  #
+  # TWO targets, only one of which will be UP at a time:
+  #   - api:8000          — the docker compose service (production layout)
+  #   - host.docker.internal:8001 — the host-mode dev setup
+  #     (uvicorn running directly on the host for fast iteration, mapped
+  #     to localhost:8001). host.docker.internal is the docker-network
+  #     hostname that resolves to the host machine on Windows/macOS.
+  # The down target stays red in Prometheus' targets page but the up one
+  # populates the dashboard — switching dev modes doesn't need a config
+  # change.
+  - job_name: newsroom-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+        labels:
+          service: api
+          mode: container
+      - targets: ["host.docker.internal:8001"]
+        labels:
+          service: api
+          mode: host
+
+  # ── Prometheus itself (self-monitoring) ───────────────────────────────────
+  # Useful to confirm scrape success rate + own resource use, and adds a
+  # second target so the Grafana "scrape targets" panel has something to
+  # compare against api's reported health.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          service: prometheus

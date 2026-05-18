@@ -1,0 +1,23 @@
+# Auto-provisioned Grafana datasource.
+#
+# Loaded by Grafana on container start because of the mount path
+# /etc/grafana/provisioning/datasources/ (set in docker-compose.yml).
+# Idempotent — re-applied on every Grafana restart; manual edits in the
+# UI are reset on next boot. To change the datasource, edit this file.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    # Hostname resolves inside the docker network. From the host, Grafana
+    # itself is on http://localhost:3001 but the Prometheus URL stays
+    # this in-network address.
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # 15s matches the scrape_interval in prometheus.yml — Grafana uses
+      # this for the default $__rate_interval calculation in queries.
+      timeInterval: "15s"
