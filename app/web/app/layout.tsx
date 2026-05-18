@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import Image from "next/image";
 import Link from "next/link";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Express FM × EY — Engagement intelligence",
-  description: "AI-powered content studio, engagement scoring, best-slot recommender, and news intelligence for Express FM.",
+  title: "Express FM × EY — Engagement Intelligence",
+  description:
+    "AI-powered content studio, engagement forecasting, best-time recommender, and editorial assistant for Express FM.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -21,41 +23,38 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-screen bg-background font-sans antialiased">
         <header className="border-b bg-ey-black text-white sticky top-0 z-50 shadow-sm">
           <div className="container flex h-16 items-center justify-between">
-            <Link href="/" className="flex items-center gap-3 hover:opacity-90 transition-opacity">
-              <div className="w-9 h-9 rounded bg-ey-yellow flex items-center justify-center font-bold text-ey-black text-sm">
-                EY
+            <Link
+              href="/"
+              className="flex items-center gap-3 hover:opacity-90 transition-opacity"
+            >
+              {/* Real EY brand mark — black PNG on a yellow tile for contrast
+                  against the dark header. Image is unoptimised so the build
+                  doesn't pull next/image sharp deps for a single asset. */}
+              <div className="w-10 h-10 rounded bg-ey-yellow flex items-center justify-center p-1 shadow-sm">
+                <Image
+                  src="/ey-logo.png"
+                  alt="EY"
+                  width={32}
+                  height={32}
+                  className="object-contain"
+                  priority
+                  unoptimized
+                />
               </div>
               <div className="leading-tight">
                 <div className="font-semibold text-white text-sm">Express FM</div>
                 <div className="text-[10px] uppercase tracking-widest text-ey-grey-300">
-                  Engagement intelligence
+                  Engagement Intelligence
                 </div>
               </div>
             </Link>
 
             <nav className="hidden md:flex items-center gap-1 text-sm font-medium">
               <NavLink href="/" label="Score" />
-              <NavLink href="/recommend" label="Best slot" />
+              <NavLink href="/recommend" label="Best time" />
               <NavLink href="/studio" label="Studio" highlight />
               <NavLink href="/news" label="News" />
               <NavLink href="/chat" label="Assistant" highlight />
-              <div className="w-px h-5 bg-ey-grey-700 mx-2" />
-              <a
-                href="http://localhost:5000"
-                target="_blank"
-                rel="noreferrer"
-                className="px-3 py-2 text-ey-grey-300 hover:text-ey-yellow transition-colors text-xs"
-              >
-                MLflow ↗
-              </a>
-              <a
-                href="http://localhost:8080"
-                target="_blank"
-                rel="noreferrer"
-                className="px-3 py-2 text-ey-grey-300 hover:text-ey-yellow transition-colors text-xs"
-              >
-                Airflow ↗
-              </a>
             </nav>
           </div>
         </header>
@@ -63,15 +62,23 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <main className="container py-8">{children}</main>
 
         <footer className="border-t mt-12 py-6 text-center text-xs text-muted-foreground">
-          Express FM × EY — Engagement intelligence platform. Powered by
-          machine learning + Gemini · {new Date().getFullYear()}
+          Express FM × EY — Engagement Intelligence Platform ·{" "}
+          {new Date().getFullYear()}
         </footer>
       </body>
     </html>
   );
 }
 
-function NavLink({ href, label, highlight = false }: { href: string; label: string; highlight?: boolean }) {
+function NavLink({
+  href,
+  label,
+  highlight = false,
+}: {
+  href: string;
+  label: string;
+  highlight?: boolean;
+}) {
   return (
     <Link
       href={href}

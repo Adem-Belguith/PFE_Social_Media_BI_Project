@@ -67,13 +67,13 @@ export default function ChatPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-3xl font-semibold tracking-tight text-ey-black">
-          AI assistant
+          Editorial assistant
         </h1>
         <p className="mt-1 text-muted-foreground">
-          Ask questions about your Express FM warehouse (programs, slots,
-          model predictions) and the latest Tunisian news. Every answer
-          is grounded in real data — the assistant cites the specific
-          numbers and articles it used.
+          Ask anything about Express FM&rsquo;s programs, posting slots,
+          and engagement performance &mdash; or about the latest Tunisian
+          news. Every answer is grounded in real data and cites the
+          specific numbers and articles it used.
         </p>
       </div>
 
@@ -166,22 +166,29 @@ export default function ChatPage() {
               <div className="flex items-start gap-2">
                 <div className="w-1 h-4 bg-ey-yellow mt-0.5" />
                 <div>
-                  <div className="font-medium text-ey-black">Express FM warehouse</div>
-                  <div className="text-xs text-muted-foreground">Programs, platforms, top slots, viral posts, model state</div>
+                  <div className="font-medium text-ey-black">Express FM analytics</div>
+                  <div className="text-xs text-muted-foreground">
+                    Programs, platforms, best posting slots, recent
+                    top-performing posts
+                  </div>
                 </div>
               </div>
               <div className="flex items-start gap-2">
                 <div className="w-1 h-4 bg-ey-yellow mt-0.5" />
                 <div>
                   <div className="font-medium text-ey-black">Latest Tunisian news</div>
-                  <div className="text-xs text-muted-foreground">{news.length} live articles from 4 sources</div>
+                  <div className="text-xs text-muted-foreground">
+                    {news.length} live articles from 4 sources
+                  </div>
                 </div>
               </div>
               <div className="flex items-start gap-2">
                 <div className="w-1 h-4 bg-ey-yellow mt-0.5" />
                 <div>
-                  <div className="font-medium text-ey-black">Conversation history</div>
-                  <div className="text-xs text-muted-foreground">Last 3 turns kept for context</div>
+                  <div className="font-medium text-ey-black">Conversation memory</div>
+                  <div className="text-xs text-muted-foreground">
+                    The last few exchanges are kept for context
+                  </div>
                 </div>
               </div>
             </CardContent>

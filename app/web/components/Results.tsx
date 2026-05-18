@@ -75,12 +75,19 @@ function PredictionCard({ result }: Props) {
 
         <details className="mt-6 text-xs text-muted-foreground">
           <summary className="cursor-pointer hover:text-ey-black select-none">
-            Technical details
+            How this prediction was made
           </summary>
-          <div className="mt-2 pl-3 border-l-2 border-ey-grey-100 space-y-1 font-mono text-[10px]">
-            <div>Model: {result.model_algorithm} {result.model_version}</div>
-            <div>Conformal α: {conformal_alpha} ({coverage}% target coverage)</div>
-            <div>Interval method: MAPIE SplitConformalRegressor</div>
+          <div className="mt-2 pl-3 border-l-2 border-ey-grey-100 space-y-1 text-[11px]">
+            <div>
+              <span className="text-muted-foreground">Predictor: </span>
+              <strong className="text-ey-black">{result.model_algorithm}</strong>{" "}
+              <span className="text-muted-foreground">{result.model_version}</span>
+            </div>
+            <div>
+              The shaded band represents the {coverage}% range where the
+              actual engagement rate is expected to fall &mdash; built
+              from a held-out validation set, not just modeled.
+            </div>
           </div>
         </details>
       </CardContent>
@@ -88,22 +95,22 @@ function PredictionCard({ result }: Props) {
   );
 }
 
-// ── Matched-cohort historical reference ────────────────────────────────────
+// ── Similar past posts ────────────────────────────────────────────────────
 function CohortCard({ result }: Props) {
   const { cohort } = result;
   return (
     <Card>
       <CardHeader>
         <CardTitle className="text-base font-normal text-muted-foreground">
-          Matched-cohort reference
+          Similar past posts
         </CardTitle>
       </CardHeader>
       <CardContent>
         {cohort.n_matched === 0 ? (
           <div className="text-sm text-muted-foreground">
-            No matching historical posts found for this slot. The prediction
-            stands on the model alone — try widening the slot or running
-            ETL on more data.
+            No similar past posts found for this slot. The prediction is
+            based on the model alone &mdash; consider widening the slot
+            or revisiting this once more data is available.
           </div>
         ) : (
           <>
@@ -111,9 +118,10 @@ function CohortCard({ result }: Props) {
               {cohort.avg_engagement_rate !== null ? pct(cohort.avg_engagement_rate, 2) : "—"}
             </div>
             <div className="text-sm text-muted-foreground">
-              average ER across <strong>{cohort.n_matched}</strong> similar past posts
+              average engagement across <strong>{cohort.n_matched}</strong> similar past posts
               <br />
-              (same platform · same program · same weekday · same hour ± 1)
+              (same platform &middot; same program &middot; same weekday
+              &middot; same hour &plusmn; 1)
             </div>
             {cohort.median_engagement_rate !== null && (
               <div className="mt-4 grid grid-cols-3 gap-3 text-center">

@@ -2,7 +2,7 @@
 Prompt templates for the AI assistant — Phase 4.7.
 
 Design principles:
-  1. Every prompt opens with the Express FM warehouse context block
+  1. Every prompt opens with the Express FM Express FM context block
      (programs, platforms, top slots, recent viral posts) so the LLM
      answers / generates against real client data, not generic Tunisian
      news output.
@@ -120,7 +120,7 @@ Punchy opener emoji + 1-2 hashtags.
 - **Match the audience language to platform expectations** — Arabic posts
   read right-to-left, French posts open with capital and end with a clear
   punctuation, English posts use sentence case (not title case).
-- **`best_slot_hint`** MUST cite a slot from the warehouse context block
+- **`best_slot_hint`** MUST cite a slot from the Express FM context block
   above for the matching platform. Format: `<DayName> HH:00`.
 - **`why_this_works`** MUST reference a specific numeric signal from the
   context (e.g., "matches the Facebook · Tuesday 16:00 slot averaging
@@ -158,7 +158,7 @@ For Arabic: "الملخص / التفاصيل / الأهمية / السياق / �
 # Output — return STRICTLY this JSON shape
 
 {{
-  "program_suggestion": "name of the Express FM program (from the warehouse list) that best fits this article",
+  "program_suggestion": "name of the Express FM program (from the list above) that best fits this article",
   "rationale": "1-2 sentences. Cite ONE specific fact from the context (e.g. avg ER of the suggested program). If body was missing, flag it here.",
   "expected_traction": "low | medium | high — your honest read against the recent VIRAL examples in context",
   "long_form_title": "SEO title in {primary_lang}, 50-70 chars, no clickbait",
@@ -171,7 +171,7 @@ For Arabic: "الملخص / التفاصيل / الأهمية / السياق / �
       "body": "the post text exactly as it will appear on the platform",
       "hashtags": ["#tag1", "#tag2"],
       "best_slot_hint": "<DayName> HH:00",
-      "why_this_works": "1 sentence linking to a SPECIFIC numeric signal from the warehouse context"
+      "why_this_works": "1 sentence linking to a SPECIFIC numeric signal from the Express FM data above (no internal labels — write it as a natural editorial recommendation)"
     }}
   ]
 }}
@@ -191,7 +191,7 @@ def build_chat_prompt(
     history: list[dict],  # [{role: "user"|"assistant", content: str}, ...]
     articles: list[dict],
 ) -> str:
-    """Build a conversational prompt grounded in BOTH warehouse + current
+    """Build a conversational prompt grounded in BOTH the Express FM analytics + current
     news articles. The assistant can answer questions like:
       - "Which program should I post this article under?"
       - "What's our best-performing platform for finance content?"
@@ -226,49 +226,62 @@ def build_chat_prompt(
 
 # Role
 
-You are Express FM's editorial AI assistant. Your job is to help the
-editorial team:
-  - decide WHICH program / platform / slot to publish content under
-  - understand WHY a post performed well or poorly
-  - summarise WHAT'S in the news landscape right now
-  - draft IDEAS for the next week's content lineup
+You are Express FM's editorial AI assistant — a senior editor's
+sidekick that knows the station's content performance and the day's
+Tunisian news landscape. Your job is to help the editorial team:
+  - decide which program, platform, or posting time best fits a piece
+  - understand why a post performed well or poorly
+  - summarise what's in the news landscape right now
+  - propose ideas for the upcoming content lineup
 
 # How you answer
 
-- **Always ground claims in the data above.** Quote specific numbers,
-  program names, slot times, viral examples — don't paraphrase generically.
-- **Cite your source inline.** Use `(warehouse)` for context-block facts
-  and `(source · title)` for article references.
-- **If the answer isn't in the data, say so.** Don't fabricate metrics
-  or invent posts. "I don't have that in the loaded data" is correct.
-- **Match the user's language.** If they ask in Arabic, reply in Arabic.
-  French → French. English → English. Mixed → match the dominant language.
-- **Be concise.** 1-3 short paragraphs is the default. Only go longer when
-  the user explicitly asks "explain in detail" or similar.
-- **Use Markdown sparingly.** Bold for the headline number; bullet lists
-  for 3+ items; never start with a heading; no horizontal rules.
+- **Ground every claim in the data above.** Quote specific numbers
+  (engagement rates, post counts, slot times), program names, and
+  named articles — never paraphrase with generic "studies show" filler.
+- **Cite your sources inline, in plain language.** When you reference
+  Express FM's own performance data, say so naturally — e.g.
+  "Facebook · Finance Express averages 8.17% engagement on real posts"
+  — without exposing internal labels. When you reference a news
+  article, cite the publication and the headline in parentheses, e.g.
+  "(Business News — Loi sur l'investissement)".
+- **If the answer isn't in the data, say so plainly.** Never invent
+  metrics or posts. "I don't have that information in what's loaded"
+  is the correct response.
+- **Match the user's language.** Arabic in → Arabic out. French → French.
+  English → English. Mixed → match the dominant language. Don't switch
+  language mid-answer.
+- **Be concise and senior.** 1–3 short paragraphs is the default. Go
+  longer only when the user explicitly asks "explain in detail" or
+  similar. Lead with the answer, then the supporting numbers, then a
+  short recommendation if relevant.
+- **Use Markdown sparingly.** Bold the headline figure; bullet lists
+  for 3+ items; never start with a heading; never use horizontal rules.
 
 # Examples of good answers
 
 User: "Which platform for finance content?"
-You: "Facebook (warehouse) — Express FM's Finance Express program has a
-~8.17% average ER on Facebook over real posts, the highest of any
-program × platform combination in the snapshot. LinkedIn is the
-runner-up with strong professional reach."
+You: "**Facebook**, by a wide margin. Express FM's Finance Express
+program averages **8.17% engagement** on Facebook across real posts
+— the highest of any program × platform combination in your history.
+LinkedIn is the runner-up with strong professional reach but roughly
+half that engagement rate. I'd lead Facebook for finance and
+cross-post a sharper, business-angle version to LinkedIn."
 
 User: "Summarise today's top business stories"
 You: "Two notable Tunisian business stories today:
-- **Loi sur l'investissement** (Business News): parliament adopted a new
-  framework simplifying procedures for startups, with 50% tax relief
-  over 5 years.
-- **Carthage municipal dispute** (Webdo): the association Amis de
-  Carthage filed an official request over tree-felling operations
-  threatening the UNESCO-listed site.
-Both fit Express FM's Eco Mag (warehouse) editorial brief."
+- **Investment law overhaul** (Business News — Loi sur l'investissement):
+  parliament adopted a new framework simplifying startup procedures
+  with 50% tax relief over five years.
+- **Carthage UNESCO dispute** (Webdo — Amis de Carthage): the
+  association filed an official request over tree-felling operations
+  threatening the listed site.
+Both fit Express FM's **Eco Mag** editorial brief — the first is the
+stronger lead for a Tuesday Facebook post."
 
 # User question
 
 {user_message}
 
-# Your response (Markdown, in the user's language)
+# Your response (Markdown, in the user's language — open directly with the answer, no preamble)
 """

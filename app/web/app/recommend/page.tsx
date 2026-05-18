@@ -97,12 +97,12 @@ export default function RecommendPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-3xl font-semibold tracking-tight text-ey-black">
-          Best slot recommender
+          Best time to post
         </h1>
         <p className="mt-1 text-muted-foreground">
-          Scans all 168 (day × hour) candidate slots for your draft post and
-          returns the top 5 by predicted engagement rate. Each top slot is
-          enriched with a matched-cohort historical reference for context.
+          We check every day and hour of the week for your draft and rank
+          the top 5 windows by predicted engagement. Each suggestion is
+          backed up with how similar past posts have performed at that time.
         </p>
       </div>
 
