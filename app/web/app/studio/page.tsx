@@ -32,7 +32,10 @@ export default function StudioPage() {
   );
 }
 
-const ALL_PLATFORMS = ["Facebook", "Instagram", "LinkedIn", "YouTube"];
+// YouTube is video-only for Express FM — removed from the studio
+// platform picker since AI-generated text drafts don't fit the format.
+// Re-add if Express FM starts treating YT community posts as a channel.
+const ALL_PLATFORMS = ["Facebook", "Instagram", "LinkedIn"];
 const ALL_LANGUAGES = ["French", "English", "Arabic"];
 
 function StudioInner() {

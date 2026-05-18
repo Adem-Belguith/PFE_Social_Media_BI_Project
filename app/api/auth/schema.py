@@ -23,9 +23,10 @@ CREATE TABLE IF NOT EXISTS auth.users (
     email           CITEXT       NOT NULL UNIQUE,
     password_hash   TEXT         NOT NULL,
     role            TEXT         NOT NULL DEFAULT 'user',     -- user | admin
-    status          TEXT         NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+    status          TEXT         NOT NULL DEFAULT 'pending',  -- pending | approved | rejected | blocked
+    email_verified  BOOLEAN      NOT NULL DEFAULT FALSE,
     approved_at     TIMESTAMPTZ,
-    approved_by     BIGINT,                                   -- FK -> auth.users.id
+    approved_by     BIGINT,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     last_login_at   TIMESTAMPTZ
 );
@@ -47,7 +48,27 @@ CREATE TABLE IF NOT EXISTS auth.sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user    ON auth.sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON auth.sessions(expires_at);
+
+-- 6-digit email verification codes. Only the SHA-256 hash is stored so
+-- a DB read leak can't be used to verify accounts. One pending code per
+-- user at a time (older codes are deleted on resend).
+CREATE TABLE IF NOT EXISTS auth.email_verifications (
+    user_id         BIGINT       PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    code_hash       TEXT         NOT NULL,
+    expires_at      TIMESTAMPTZ  NOT NULL,
+    attempts        INTEGER      NOT NULL DEFAULT 0,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
 """
+
+# Idempotent migrations for existing deployments — ALTER IF NOT EXISTS
+# so re-running on a DB that already has the columns is a no-op.
+AUTH_MIGRATIONS = [
+    "ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE",
+    # Bootstrap admin should be email_verified=true so it can log in
+    # immediately without going through the verification flow.
+    "UPDATE auth.users SET email_verified = TRUE WHERE role = 'admin'",
+]
 
 
 def ensure_auth_schema(conn) -> None:
@@ -63,6 +84,8 @@ def ensure_auth_schema(conn) -> None:
         cur.execute("CREATE EXTENSION IF NOT EXISTS citext")
         # Then the rest of the schema.
         for stmt in [s.strip() for s in AUTH_DDL.split(";") if s.strip()]:
+            cur.execute(stmt)
+        for stmt in AUTH_MIGRATIONS:
             cur.execute(stmt)
         conn.commit()
         log.info("[auth] schema ensured")
@@ -104,8 +127,8 @@ def _bootstrap_admin(conn) -> None:
 
         cur.execute(
             """
-            INSERT INTO auth.users (email, password_hash, role, status, approved_at)
-            VALUES (%s, %s, 'admin', 'approved', NOW())
+            INSERT INTO auth.users (email, password_hash, role, status, email_verified, approved_at)
+            VALUES (%s, %s, 'admin', 'approved', TRUE, NOW())
             """,
             (email, hash_password(password)),
         )

@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 //   their own surface, not part of the app's nav.
 // ──────────────────────────────────────────────────────────────────────────
 
-const PUBLIC_PATHS = new Set(["/login", "/signup"]);
+const PUBLIC_PATHS = new Set(["/login", "/signup", "/verify-email"]);
 
 export function AppShell({ children }: { children: ReactNode }) {
   return (
@@ -109,17 +109,15 @@ function TopNav() {
           aria-label="Express FM home"
           className="flex items-center hover:opacity-90 transition-opacity"
         >
-          <div className="w-14 h-14 rounded-md bg-ey-yellow flex items-center justify-center p-1.5 shadow-md">
-            <Image
-              src="/ey-logo.png"
-              alt="EY"
-              width={48}
-              height={48}
-              className="object-contain"
-              priority
-              unoptimized
-            />
-          </div>
+          <Image
+            src="/ey-logo.png"
+            alt="EY"
+            width={64}
+            height={64}
+            className="object-contain"
+            priority
+            unoptimized
+          />
         </Link>
 
         <nav className="hidden md:flex items-center gap-1 text-sm font-medium">

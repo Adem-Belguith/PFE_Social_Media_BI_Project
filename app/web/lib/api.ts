@@ -132,12 +132,32 @@ export interface AuthConfig {
   captcha_enabled: boolean;
   captcha_provider: "hcaptcha" | null;
   captcha_site_key: string;
+  email_verification_enabled: boolean;
 }
 
 export interface PendingUser {
   id: number;
   email: string;
   created_at: string;
+}
+
+export interface AdminUser {
+  id: number;
+  email: string;
+  role: "user" | "admin";
+  status: "pending" | "approved" | "rejected" | "blocked";
+  email_verified: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  approved_at: string | null;
+}
+
+export interface SignupResponse {
+  id: number;
+  email: string;
+  status: string;
+  verification_required: boolean;
+  message: string;
 }
 
 // ── AI assistant types (Phase 4.7) ────────────────────────────────────────
@@ -204,21 +224,38 @@ export const api = {
   authConfig: () => jsonFetch<AuthConfig>("/auth/config"),
   me: () => jsonFetch<AuthUser>("/auth/me"),
   signup: (email: string, password: string, captchaToken?: string) =>
-    jsonFetch<{ id: number; email: string; status: string; message: string }>("/auth/signup", {
+    jsonFetch<SignupResponse>("/auth/signup", {
       method: "POST",
       body: JSON.stringify({ email, password, captcha_token: captchaToken || null }),
     }),
-  login: (email: string, password: string) =>
+  verifyEmail: (email: string, code: string) =>
+    jsonFetch<{ ok: boolean; message: string }>("/auth/verify-email", {
+      method: "POST",
+      body: JSON.stringify({ email, code }),
+    }),
+  resendVerification: (email: string) =>
+    jsonFetch<{ ok: boolean; message: string }>("/auth/resend-verification", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  login: (email: string, password: string, captchaToken?: string) =>
     jsonFetch<AuthUser>("/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, captcha_token: captchaToken || null }),
     }),
   logout: () => jsonFetch<{ ok: boolean }>("/auth/logout", { method: "POST" }),
   adminPending: () => jsonFetch<PendingUser[]>("/auth/admin/pending"),
+  adminUsers: () => jsonFetch<AdminUser[]>("/auth/admin/users"),
   adminApprove: (userId: number) =>
     jsonFetch<{ ok: boolean }>(`/auth/admin/approve/${userId}`, { method: "POST" }),
   adminReject: (userId: number) =>
     jsonFetch<{ ok: boolean }>(`/auth/admin/reject/${userId}`, { method: "POST" }),
+  adminBlock: (userId: number) =>
+    jsonFetch<{ ok: boolean }>(`/auth/admin/block/${userId}`, { method: "POST" }),
+  adminUnblock: (userId: number) =>
+    jsonFetch<{ ok: boolean }>(`/auth/admin/unblock/${userId}`, { method: "POST" }),
+  adminDeleteUser: (userId: number) =>
+    jsonFetch<{ ok: boolean }>(`/auth/admin/user/${userId}`, { method: "DELETE" }),
 
   // ── Product ─────────────────────────────────────────────────────────────
   health: () => jsonFetch<{ status: string; model_loaded: boolean }>("/health"),
