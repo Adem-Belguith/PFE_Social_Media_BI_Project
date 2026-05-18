@@ -31,7 +31,21 @@ from pathlib import Path
 # Ensure the project root is importable so `from etl.* import ...` works
 # regardless of whether the API is run from a container (where /opt/app is
 # the project root) or from the host (cwd = project root).
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+# Load .env from the project root so secrets like GOOGLE_API_KEY are
+# available to the Gemini client. Imported and called at module top so
+# every os.environ.get() in any imported submodule sees the loaded vars.
+# `override=False` means real shell env vars beat .env values — useful
+# when overriding per-deploy in docker-compose. Failure is non-fatal:
+# if python-dotenv isn't installed (e.g. CI), the API still starts and
+# only the AI endpoints degrade (returning a clear 503 with a setup hint).
+try:
+    from dotenv import load_dotenv
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
+except ImportError:
+    pass
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
