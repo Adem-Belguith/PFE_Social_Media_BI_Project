@@ -358,7 +358,7 @@ Gated the entire web app behind login/signup with admin approval. Self-contained
 
 All wired into the `api` service in [docker-compose.yml](docker-compose.yml).
 
-**Phase 5.1 — Auth-flow hardening (uncommitted, 2026-05-18):** debugging session that surfaced four real bugs in the password-reset chain plus an email-rendering issue, all now fixed.
+**Phase 5.1 — Auth-flow hardening (commit `e46d038`, 2026-05-18):** debugging session that surfaced four real bugs in the password-reset chain plus an email-rendering issue, all now fixed.
 
 | Fix | Detail |
 |---|---|
@@ -371,10 +371,12 @@ All wired into the `api` service in [docker-compose.yml](docker-compose.yml).
 
 **Critical operational note from this session:** the `api` and `web` containers `COPY` their source into the image at build time (see [Dockerfile.api](Dockerfile.api), [Dockerfile.web](Dockerfile.web)) — they do NOT bind-mount the project root. So `docker compose restart api|web` does **not** pick up source code changes. You must `docker compose build api && docker compose up -d api` (or `web`). This bit twice in one session — first a route-logic change didn't take effect, then the entire `/forgot-password` form was running a pre-auth-work placeholder that did nothing but show the "Check your email" success screen without firing the fetch. Always rebuild after editing files under `app/api/` or `app/web/`.
 
-**Phase 5.2 — News scraping: Mosaïque FM + Webdo drop (uncommitted, 2026-05-18):**
+**Phase 5.2 — News scraping: Mosaïque FM + Webdo drop (commit `e46d038`, 2026-05-18):**
 - **Webdo removed** from [RSS_FEEDS](app/api/ai/news.py#L30) per editorial decision. Now scraping 3 sources: Mosaïque FM, Kapitalis, Business News.
 - **Mosaïque FM article bodies now extract successfully.** Their site is a Next.js app — the article view ships as an HTML shell whose `<body>` only contains `<div id="__next">` boilerplate (no `<p>` tags), so the BeautifulSoup selector loop returned `""` for every article and the studio fell back to "title only". The fix is to parse `<script id="__NEXT_DATA__">…</script>` (the server-side hydration JSON Next.js embeds in every initial response) and pull the body field directly — no headless browser needed. Mosaïque puts the full HTML body at `props.pageProps.pagedata.article.description` (their CMS reuses one field for both summary and body). New helper [_extract_from_next_data](app/api/ai/news.py) tries this BEFORE the existing CSS-selector loop; falls through cleanly if the site isn't Next.js or none of the known body paths resolves. The probe list [_NEXT_DATA_BODY_PATHS](app/api/ai/news.py) is a tuple of dotted key-paths — adding another Next.js publisher later is one new entry, no code changes. Tested live: a Mosaïque article previously returning `""` now returns 1243 chars of real Arabic body.
 - **Why not Playwright/Puppeteer:** would've added ~300 MB to the api image and 3-5s/article latency. The `__NEXT_DATA__` trick is zero-cost because the hydration JSON is *already* in the response we're fetching for the selector pass.
+
+**Phase 5.3 — CI lint cleanup (commit `907e518`, 2026-05-18):** the `ruff` job in [.github/workflows/ci.yml](.github/workflows/ci.yml) had been failing red on every push since Phase 5 landed because no one was running `python -m ruff check .` locally before push. 60 errors accumulated across the auth package — mostly noise (40× `W293` blank-line-whitespace, 8× `UP017` `datetime.timezone.utc` → `datetime.UTC` for Py 3.11+, 5× `W291`, 2× `F541` empty f-strings, 1× `F401` unused import) but two **substantive** `B904` violations in [routes.py](app/api/auth/routes.py) where `except ValueError: raise HTTPException(...)` swallowed the original exception — fixed with `... from exc` so the 409 chain preserves the underlying cause and tracebacks distinguish a legitimate email-collision from a buried bug. All 126 tests still passed after the auto-fix (ruff's safe lints don't touch semantics). **Operational habit going forward:** run `python -m ruff check . --fix` before committing anything under `app/api/`, `etl/`, or `scripts/` — the auto-fixer handles ~85% of typical lints and the remaining ones (B904, W291 inside string literals) take seconds to resolve manually.
 
 **Pending after Phase 5:**
 1. **Power BI refresh** (THE final defense piece — `.pbix` predates Phase 3a/3b and doesn't surface conformal bands, SHAP drill-through, calibration, anomaly categories, Prophet bands, hashtag communities, backtest lift, drift log)
