@@ -76,39 +76,14 @@ function ScorePageInner() {
               on the latest validation set
             </div>
           )}
-          <details className="ml-auto text-xs relative">
-            <summary className="cursor-pointer text-muted-foreground hover:text-ey-black select-none">
-              Model details
-            </summary>
-            <div className="absolute mt-2 right-0 bg-white border rounded-md shadow-lg p-3 text-xs space-y-1 z-10 min-w-[260px]">
-              <div>
-                <span className="text-muted-foreground">Predictor: </span>
-                <strong className="text-ey-black">
-                  {modelInfo.registered_name}
-                </strong>{" "}
-                <span className="text-muted-foreground">
-                  {modelInfo.production_version}
-                </span>
-              </div>
-              <div>
-                <span className="text-muted-foreground">Algorithm: </span>
-                <strong className="text-ey-black">{modelInfo.algorithm}</strong>
-              </div>
-              {typeof modelInfo.holdout_metrics?.holdout_mae === "number" && (
-                <div>
-                  <span className="text-muted-foreground">Average error: </span>
-                  <strong className="text-ey-black">
-                    {(modelInfo.holdout_metrics.holdout_mae * 100).toFixed(2)}
-                    {" pp"}
-                  </strong>
-                </div>
-              )}
-              <div className="pt-1 border-t text-[10px] text-muted-foreground">
-                Trained on Newsroom&rsquo;s historical posts &middot;
-                automatically updated when a better predictor is available
-              </div>
+          {typeof modelInfo.holdout_metrics?.holdout_mae === "number" && (
+            <div className="ml-auto text-xs text-muted-foreground">
+              Avg. prediction error{" "}
+              <strong className="text-ey-black">
+                {(modelInfo.holdout_metrics.holdout_mae * 100).toFixed(2)} pp
+              </strong>
             </div>
-          </details>
+          )}
         </div>
       )}
 

@@ -27,9 +27,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               href="/"
               className="flex items-center gap-3 hover:opacity-90 transition-opacity"
             >
-              {/* Real brand mark — black PNG on a yellow tile for contrast
-                  against the dark header. Image is unoptimised so the build
-                  doesn't pull next/image sharp deps for a single asset. */}
+              {/* brand mark on a yellow tile for contrast against the
+                  dark header. unoptimized so the build doesn't pull sharp
+                  for a single asset. */}
               <div className="w-10 h-10 rounded bg-ey-yellow flex items-center justify-center p-1 shadow-sm">
                 <Image
                   src="/logo.png"
@@ -41,12 +41,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                   unoptimized
                 />
               </div>
-              <div className="leading-tight">
-                <div className="font-semibold text-white text-sm">Newsroom</div>
-                <div className="text-[10px] uppercase tracking-widest text-ey-grey-300">
-                  Engagement Intelligence
-                </div>
-              </div>
+              <span className="font-semibold text-white text-base tracking-tight">
+                Newsroom
+              </span>
             </Link>
 
             <nav className="hidden md:flex items-center gap-1 text-sm font-medium">
@@ -55,6 +52,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <NavLink href="/studio" label="Studio" highlight />
               <NavLink href="/news" label="News" />
               <NavLink href="/chat" label="Assistant" highlight />
+              <div className="w-px h-5 bg-ey-grey-700 mx-2" />
+              <NavLink href="/about" label="About" />
             </nav>
           </div>
         </header>
@@ -62,8 +61,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <main className="container py-8">{children}</main>
 
         <footer className="border-t mt-12 py-6 text-center text-xs text-muted-foreground">
-          Engagement Intelligence — Engagement Intelligence Platform ·{" "}
-          {new Date().getFullYear()}
+          Newsroom &times; Engagement Intelligence &middot;{new Date().getFullYear()}
         </footer>
       </body>
     </html>
