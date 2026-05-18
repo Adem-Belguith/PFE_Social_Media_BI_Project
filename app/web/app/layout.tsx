@@ -22,28 +22,26 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-screen bg-background font-sans antialiased">
         <header className="border-b bg-ey-black text-white sticky top-0 z-50 shadow-sm">
-          <div className="container flex h-16 items-center justify-between">
+          <div className="container flex h-20 items-center justify-between">
             <Link
               href="/"
-              className="flex items-center gap-3 hover:opacity-90 transition-opacity"
+              aria-label="Newsroom home"
+              className="flex items-center hover:opacity-90 transition-opacity"
             >
               {/* brand mark on a yellow tile for contrast against the
                   dark header. unoptimized so the build doesn't pull sharp
                   for a single asset. */}
-              <div className="w-10 h-10 rounded bg-ey-yellow flex items-center justify-center p-1 shadow-sm">
+              <div className="w-14 h-14 rounded-md bg-ey-yellow flex items-center justify-center p-1.5 shadow-md">
                 <Image
                   src="/logo.png"
                   alt="Engagement Intelligence"
-                  width={32}
-                  height={32}
+                  width={48}
+                  height={48}
                   className="object-contain"
                   priority
                   unoptimized
                 />
               </div>
-              <span className="font-semibold text-white text-base tracking-tight">
-                Newsroom
-              </span>
             </Link>
 
             <nav className="hidden md:flex items-center gap-1 text-sm font-medium">
