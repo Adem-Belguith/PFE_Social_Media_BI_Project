@@ -38,7 +38,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from etl.db import test_connection
 
-from . import inference
+from . import inference, metrics
 from .schemas import (
     CategoriesResponse,
     ChatRequest,
@@ -77,11 +77,14 @@ async def lifespan(app: FastAPI):
     bundle = inference.load_production()
     if bundle is None:
         log.warning("[startup] model bundle NOT loaded — /score will 503")
+        metrics.record_model_load("failure")
     else:
         log.info(
             f"[startup] ready — v{bundle.model_version} ({bundle.algorithm}) "
             f"loaded_at={bundle.loaded_at.isoformat()}"
         )
+        metrics.record_model_load("success")
+        metrics.set_active_model(str(bundle.model_version), bundle.algorithm)
 
     # Pre-warm NLP — sentence-transformers + XLM-R first call downloads
     # ~500MB and takes 30+ seconds. Doing it once at startup means the
@@ -118,6 +121,11 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+# Prometheus /metrics — must be installed AFTER routes are declared on
+# some FastAPI versions, but the instrumentator handles either order. Doing
+# it here (after CORS, before route handlers) is the safe default.
+metrics.install(app)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -202,7 +210,9 @@ def score_endpoint(request: ScoreRequest) -> ScoreResponse:
             detail="Model bundle not loaded — POST /refresh-model to retry.",
         )
     try:
-        return inference.score(request)
+        response = inference.score(request)
+        metrics.record_prediction("score")
+        return response
     except Exception as exc:
         log.exception("[score] failed")
         raise HTTPException(
@@ -232,7 +242,9 @@ def recommend_endpoint(request: ScoreRequest, top_k: int = 5) -> RecommendRespon
             detail="top_k must be between 1 and 24.",
         )
     try:
-        return inference.recommend(request, top_k=top_k)
+        response = inference.recommend(request, top_k=top_k)
+        metrics.record_prediction("recommend")
+        return response
     except Exception as exc:
         log.exception("[recommend] failed")
         raise HTTPException(
@@ -249,10 +261,13 @@ def refresh_model_endpoint() -> ModelInfoResponse:
     """
     bundle = inference.load_production()
     if bundle is None:
+        metrics.record_model_load("failure")
         raise HTTPException(
             status_code=503,
             detail="Failed to reload from MLflow — see API logs.",
         )
+    metrics.record_model_load("success")
+    metrics.set_active_model(str(bundle.model_version), bundle.algorithm)
     return inference.model_info()
 
 
@@ -268,11 +283,12 @@ async def news_endpoint(source: str | None = None) -> NewsResponse:
     """
     from .ai.news import RSS_FEEDS, fetch_all_news
 
-    try:
-        articles = await fetch_all_news(source)
-    except Exception as exc:
-        log.exception("[news] aggregation failed")
-        raise HTTPException(status_code=500, detail=f"News fetch failed: {exc}") from exc
+    with metrics.news_fetch_seconds.labels(endpoint="news").time():
+        try:
+            articles = await fetch_all_news(source)
+        except Exception as exc:
+            log.exception("[news] aggregation failed")
+            raise HTTPException(status_code=500, detail=f"News fetch failed: {exc}") from exc
 
     return NewsResponse(
         articles=articles,
@@ -287,7 +303,8 @@ async def fetch_article_body_endpoint(req: FetchBodyRequest) -> FetchBodyRespons
     page when the user picks an article from the news list."""
     from .ai.news import fetch_article_body
 
-    body = await fetch_article_body(req.url)
+    with metrics.news_fetch_seconds.labels(endpoint="news_article").time():
+        body = await fetch_article_body(req.url)
     return FetchBodyResponse(body=body)
 
 
@@ -324,15 +341,19 @@ def generate_post_endpoint(req: GeneratePostRequest) -> GeneratePostResponse:
     )
     try:
         raw = generate_json(prompt, temperature=0.5)
+        metrics.record_gemini_call("generate_post", "success")
     except RuntimeError as exc:
         # GOOGLE_API_KEY missing
+        metrics.record_gemini_call("generate_post", "api_key_missing")
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
+        metrics.record_gemini_call("generate_post", "malformed")
         raise HTTPException(
             status_code=502,
             detail=f"Gemini returned malformed output: {exc}",
         ) from exc
     except Exception as exc:
+        metrics.record_gemini_call("generate_post", "upstream_error")
         log.exception("[generate-post] Gemini call failed")
         raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
 
@@ -373,9 +394,12 @@ def chat_endpoint(req: ChatRequest) -> ChatResponse:
     )
     try:
         response = generate(prompt, temperature=0.6)
+        metrics.record_gemini_call("chat", "success")
     except RuntimeError as exc:
+        metrics.record_gemini_call("chat", "api_key_missing")
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
+        metrics.record_gemini_call("chat", "upstream_error")
         log.exception("[chat] Gemini call failed")
         raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
 

@@ -87,6 +87,11 @@ pydantic==2.13.4
 fastapi>=0.115,<1
 uvicorn[standard]>=0.32,<1
 httpx>=0.27,<1
+# Prometheus instrumentation — exposes /metrics on the FastAPI app with
+# request count, latency histograms (p50/p95/p99), status code labels,
+# and per-handler in-progress gauges. Zero-config; we add custom counters
+# for prediction count + model loads in app/api/metrics.py.
+prometheus-fastapi-instrumentator>=7.0,<8
 
 # ── AI assistant — Phase 4.7 (Gemini + Tunisian news intelligence) ──────────
 # Phase 4.7 (the "Content Studio" + AI chat) wraps an LLM around the

@@ -48,6 +48,8 @@ docker compose down -v              # full reset (deletes Airflow metadata DB + 
 # pgAdmin: http://localhost:5050  (admin@example.com / admin)
 # MLflow:  http://localhost:5000  (no auth — Phase 3b tracking + registry)
 # n8n:     http://localhost:5678  (first-visit wizard creates owner account; see n8n/README.md)
+# Prometheus: http://localhost:9090  (no auth — scrape config in observability/prometheus.yml)
+# Grafana: http://localhost:3001  (admin / admin — home dashboard is "Express FM API — Live")
 # Warehouse DB host-side: localhost:5433 (mapped from container 5432)
 
 # Multi-algorithm bake-off (Phase 3b — selects the best algorithm per model
@@ -227,14 +229,15 @@ The `quality_gate` task runs **AFTER** `ml_predictions` and `drift_monitor` (was
 
 When changing the warehouse schema or adding a new ML table, edit `etl/quality_gate.py` — **never** add assertions inline in the DAG or transform module again.
 
-**Docker stack ([docker-compose.yml](docker-compose.yml))** — five service families:
+**Docker stack ([docker-compose.yml](docker-compose.yml))** — six service families:
 - `airflow-db` (Postgres 16, internal-only) — Airflow metadata
 - `expressfm-db` (Postgres 16, host port **5433**, container port 5432) — warehouse. Inside containers: `expressfm-db:5432`; from host: `localhost:5433`. The port split avoids clashing with a local Postgres on 5432.
 - `airflow-scheduler` + `airflow-webserver` + `airflow-init` — built from [Dockerfile](Dockerfile) (Airflow 2.9.2 base). Image: `ademblggg/expressfm:latest`. System packages include `libgomp1` (OpenMP runtime — required by both `lightgbm` and `xgboost` native shared libraries; absent from the Airflow base image). Python deps: CPU-only torch installed FIRST from `download.pytorch.org/whl/cpu` to skip ~1 GB of CUDA libraries, then `requirements.txt`.
 - `mlflow` — Phase 3b tracking + registry. SQLite backend in volume `mlflow_db`, artifacts in volume `mlflow_artifacts`. Exposed on host port **5000**.
 - `n8n` — workflow automation (Phase 4-late). Stock `n8nio/n8n:latest`, SQLite at `/home/node/.n8n` (volume `n8n_data`), exposed on host port **5678**. Starter workflow + setup in [n8n/README.md](n8n/README.md). Sits orthogonal to the data pipeline — both DAGs' `on_failure_callback` POST to `http://n8n:5678/webhook/airflow-failure` via [etl/notifications.py](etl/notifications.py); n8n writes the alert to `staging.pipeline_alerts`. If n8n is down or unreachable the helper swallows the error so the callback never raises.
+- `prometheus` + `grafana` — live observability for the API serving layer (Phase 4-late). Prometheus scrapes `api:8000/metrics` every 15s (config: [observability/prometheus.yml](observability/prometheus.yml)); Grafana on host port **3001** (NOT 3000 — that's the web app) auto-provisions the Prometheus datasource + the "Express FM API — Live" dashboard from [observability/grafana/dashboards/expressfm-api.json](observability/grafana/dashboards/expressfm-api.json). The FastAPI is instrumented via [app/api/metrics.py](app/api/metrics.py) — standard HTTP series + project-specific counters (`expressfm_predictions_total`, `expressfm_model_loads_total`, `expressfm_gemini_calls_total`, `expressfm_news_fetch_seconds`) and a `expressfm_active_model_version_info` gauge that surfaces the currently loaded MLflow `@production` version.
 
-`docker compose down -v` wipes `airflow-db`, `mlflow_db`, AND `n8n_data` volumes (you lose any UI-edited workflows that weren't re-exported to `n8n/workflows/`); warehouse data in `expressfm-db` is on its own volume and survives.
+`docker compose down -v` wipes `airflow-db`, `mlflow_db`, `n8n_data`, `prometheus_data`, AND `grafana_data` volumes (you lose any UI-edited workflows/dashboards that weren't re-exported to the committed JSON); warehouse data in `expressfm-db` is on its own volume and survives.
 
 ## Conventions
 
