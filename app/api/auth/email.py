@@ -195,16 +195,16 @@ def send_password_reset_email(*, to_email: str, reset_token: str) -> bool:
     try:
         web_url = os.environ.get("PUBLIC_WEB_URL", "http://localhost:3000").rstrip("/")
         reset_link = f"{web_url}/reset-password?token={reset_token}"
-        
+
         log.debug(f"[email] preparing password reset email: to={to_email}, link={reset_link[:50]}...")
-        
+
         # Load and render HTML template
         template = _load_template("password_reset.html")
         html = _render(template, reset_link=reset_link)
-        
+
         if reset_link not in html:
-            log.warning(f"[email] reset_link NOT found in rendered HTML - template rendering may have failed")
-        
+            log.warning("[email] reset_link NOT found in rendered HTML - template rendering may have failed")
+
         text = (
             f"Reset your Newsroom password\n\n"
             f"You requested a password reset. Click or copy this link:\n"
@@ -214,7 +214,7 @@ def send_password_reset_email(*, to_email: str, reset_token: str) -> bool:
             f"---\n"
             f"Engagement Intelligence Platform"
         )
-        
+
         log.debug(f"[email] sending password reset email to {to_email}")
         result = _send(
             to=to_email,
@@ -222,14 +222,14 @@ def send_password_reset_email(*, to_email: str, reset_token: str) -> bool:
             html_body=html,
             text_body=text,
         )
-        
+
         if result:
             log.info(f"[email] ✓ password reset email sent successfully to {to_email}")
         else:
             log.warning(f"[email] ✗ password reset email send returned False for {to_email}")
-        
+
         return result
-        
+
     except Exception as exc:
         log.exception(f"[email] EXCEPTION in send_password_reset_email: {exc}")
         return False

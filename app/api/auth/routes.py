@@ -48,7 +48,6 @@ from .service import (
     resend_pending_signup_code,
     set_user_status,
     store_pending_signup,
-    verify_email_code,
     verify_password,
     verify_pending_signup,
 )
@@ -181,7 +180,7 @@ def auth_config():
 @router.post("/signup", status_code=201)
 async def signup(req: SignupRequest, request: Request):
     """Store a pending signup with email verification code.
-    
+
     Flow:
       1. POST /auth/signup -> store pending signup, send verification code
       2. User enters 6-digit code on /verify-email
@@ -195,19 +194,22 @@ async def signup(req: SignupRequest, request: Request):
             raise HTTPException(status_code=422, detail="CAPTCHA verification failed. Please retry.")
 
     from .service import hash_password
-    
+
     conn = get_conn()
     try:
         if smtp_configured():
             # Generate verification code and store pending signup
             code = generate_verification_code()
             password_hash = hash_password(req.password)
-            
+
             try:
                 store_pending_signup(conn, str(req.email), password_hash, code)
-            except ValueError:
-                raise HTTPException(status_code=409, detail="An account with that email already exists.")
-            
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An account with that email already exists.",
+                ) from exc
+
             # Send verification code email
             send_verification_code(to_email=str(req.email), code=code)
             log.info(f"[auth] pending signup stored + code sent: email={req.email}")
@@ -221,9 +223,12 @@ async def signup(req: SignupRequest, request: Request):
             # No SMTP — auto-create and verify the user for demo mode
             try:
                 user_id = create_user(conn, str(req.email), req.password)
-            except ValueError:
-                raise HTTPException(status_code=409, detail="An account with that email already exists.")
-            
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An account with that email already exists.",
+                ) from exc
+
             # Auto-verify
             cur = conn.cursor()
             try:
@@ -231,7 +236,7 @@ async def signup(req: SignupRequest, request: Request):
                 conn.commit()
             finally:
                 cur.close()
-            
+
             log.info(f"[auth] signup auto-verified (no SMTP): user_id={user_id} email={req.email}")
             return {
                 "id": user_id,
@@ -268,7 +273,7 @@ def resend_verification(req: ResendVerificationRequest):
     Always returns 200 — never confirms whether a pending signup exists."""
     if not smtp_configured():
         return {"ok": True, "message": "If a signup is pending, a code will arrive shortly."}
-    
+
     conn = get_conn()
     try:
         code = generate_verification_code()
@@ -345,11 +350,11 @@ def forgot_password(req: ForgotPasswordRequest):
     """Request a password reset link. Email is sent with a reset token.
     Always returns 200 — never confirms whether email exists."""
     log.debug(f"[auth] forgot-password called: email={req.email}")
-    
+
     if not smtp_configured():
         log.error("[auth] forgot-password called but SMTP not configured - cannot send emails")
         return {"ok": True, "message": "If the email is registered, a reset link will be sent shortly."}
-    
+
     conn = get_conn()
     try:
         user = get_user_by_email(conn, str(req.email))
@@ -398,16 +403,16 @@ def forgot_password(req: ForgotPasswordRequest):
 def reset_password(req: ResetPasswordRequest):
     """Reset password using a token from the forgot-password email."""
     _validate_password_strength(req.password)
-    
+
     conn = get_conn()
     try:
         ok, reason = consume_password_reset_token(conn, req.token, req.password)
         if not ok:
             raise HTTPException(status_code=422, detail=reason)
-        log.info(f"[auth] password reset successful via token")
+        log.info("[auth] password reset successful via token")
     finally:
         conn.close()
-    
+
     return {"ok": True, "message": "Password reset successful. You can now sign in."}
 
 
@@ -509,7 +514,7 @@ def unblock_user(user_id: int, admin: CurrentUser = Depends(current_admin)):
 def delete_user_endpoint(user_id: int, admin: CurrentUser = Depends(current_admin)):
     if user_id == admin.id:
         raise HTTPException(status_code=400, detail="You can't delete your own account.")
-    
+
     # Prevent deleting the bootstrap admin
     bootstrap_admin_email = os.environ.get("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
     conn = get_conn()
