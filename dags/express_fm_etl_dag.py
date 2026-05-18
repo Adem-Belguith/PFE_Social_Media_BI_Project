@@ -334,10 +334,17 @@ def _notify_failure(context):
     Documents that a failure here does NOT corrupt the warehouse:
     transform.run() and the per-stage transactions all roll back cleanly
     on raise. The previous successful run's data remains intact.
+
+    Also fires-and-forgets an HTTP POST to the n8n webhook configured via
+    N8N_WEBHOOK_URL_FAILURE. The starter workflow at
+    n8n/workflows/airflow_failure_alert.json receives it and writes a row
+    to staging.pipeline_alerts. Any failure in the webhook itself is
+    swallowed — a callback that raises would loop forever in Airflow.
     """
     task_id  = context["task_instance"].task_id
     run_id   = context["run_id"]
     exec_dt  = context["logical_date"]
+    dag_id   = context["dag"].dag_id
     exception = context.get("exception", "unknown error")
     log.error(
         f"\n{'=' * 60}\n"
@@ -351,12 +358,18 @@ def _notify_failure(context):
         f"  no partial writes (transform.run() rolls back on raise).\n"
         f"{'=' * 60}"
     )
-    # ── Extend here: send Slack/email/Teams alert ─────────────────────────────
-    # from airflow.models import Variable
-    # import requests
-    # webhook = Variable.get("SLACK_WEBHOOK_URL", default_var=None)
-    # if webhook:
-    #     requests.post(webhook, json={"text": f"❌ Express FM ETL failed on task `{task_id}`"})
+
+    # ── n8n webhook (operational alert routing) ───────────────────────────
+    from etl.notifications import post_failure_to_n8n
+    post_failure_to_n8n({
+        "dag_id": dag_id,
+        "task_id": task_id,
+        "run_id": run_id,
+        "logical_date": exec_dt.isoformat() if exec_dt else None,
+        "severity": "ERROR",
+        "error_message": str(exception),
+        "source": "airflow",
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
