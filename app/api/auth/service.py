@@ -175,7 +175,7 @@ def get_user_by_email(conn, email: str) -> dict[str, Any] | None:
     cur = conn.cursor()
     try:
         cur.execute(
-            "SELECT id, email, password_hash, role, status FROM auth.users WHERE email = %s",
+            "SELECT id, email, password_hash, role, status, email_verified FROM auth.users WHERE email = %s",
             (email.lower(),),
         )
         row = cur.fetchone()
@@ -189,20 +189,21 @@ def get_user_by_email(conn, email: str) -> dict[str, Any] | None:
         "password_hash": row[2],
         "role": row[3],
         "status": row[4],
+        "email_verified": row[5],
     }
 
 
 def create_user(conn, email: str, password: str) -> int:
-    """Insert a new user with status='pending'. Raises ValueError if the
-    email already exists. Returns the new user_id."""
+    """Insert a new user with status='pending', email_verified=False.
+    Raises ValueError if the email already exists. Returns user_id."""
     if get_user_by_email(conn, email) is not None:
         raise ValueError("email already registered")
     cur = conn.cursor()
     try:
         cur.execute(
             """
-            INSERT INTO auth.users (email, password_hash, role, status)
-            VALUES (%s, %s, 'user', 'pending')
+            INSERT INTO auth.users (email, password_hash, role, status, email_verified)
+            VALUES (%s, %s, 'user', 'pending', FALSE)
             RETURNING id
             """,
             (email.lower(), hash_password(password)),
@@ -218,6 +219,8 @@ def create_user(conn, email: str, password: str) -> int:
 
 
 def list_pending_users(conn) -> list[dict[str, Any]]:
+    """Users awaiting admin approval. Filters out unverified emails
+    (they don't show up to the admin until the user proves the address)."""
     cur = conn.cursor()
     try:
         cur.execute(
@@ -225,6 +228,7 @@ def list_pending_users(conn) -> list[dict[str, Any]]:
             SELECT id, email, created_at
             FROM auth.users
             WHERE status = 'pending'
+              AND email_verified = TRUE
             ORDER BY created_at ASC
             """
         )
@@ -234,8 +238,41 @@ def list_pending_users(conn) -> list[dict[str, Any]]:
     return [{"id": r[0], "email": r[1], "created_at": r[2]} for r in rows]
 
 
+def list_all_users(conn) -> list[dict[str, Any]]:
+    """All users, ordered most-recently-created first. Used for the
+    admin user-management tab."""
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT id, email, role, status, email_verified,
+                   created_at, last_login_at, approved_at
+            FROM auth.users
+            ORDER BY created_at DESC
+            """
+        )
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+    return [
+        {
+            "id": r[0],
+            "email": r[1],
+            "role": r[2],
+            "status": r[3],
+            "email_verified": r[4],
+            "created_at": r[5],
+            "last_login_at": r[6],
+            "approved_at": r[7],
+        }
+        for r in rows
+    ]
+
+
 def set_user_status(conn, user_id: int, status: str, approved_by: int) -> None:
-    if status not in ("approved", "rejected"):
+    """Update a user's status. 'blocked' is a permanent ban (login refused);
+    can be reversed by setting back to 'approved'."""
+    if status not in ("approved", "rejected", "blocked", "pending"):
         raise ValueError(f"bad status: {status}")
     cur = conn.cursor()
     try:
@@ -243,13 +280,124 @@ def set_user_status(conn, user_id: int, status: str, approved_by: int) -> None:
             """
             UPDATE auth.users
             SET status = %s,
-                approved_at = NOW(),
+                approved_at = CASE WHEN %s = 'approved' THEN NOW() ELSE approved_at END,
                 approved_by = %s
             WHERE id = %s
             """,
-            (status, approved_by, user_id),
+            (status, status, approved_by, user_id),
+        )
+        # Also clear any active sessions on block/reject so the user gets
+        # kicked immediately instead of staying logged in until cookie expiry.
+        if status in ("blocked", "rejected"):
+            cur.execute("DELETE FROM auth.sessions WHERE user_id = %s", (user_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+
+
+def delete_user(conn, user_id: int) -> None:
+    """Hard delete. The CASCADE on auth.sessions takes the sessions with it.
+    Admin can't delete themselves (the route layer enforces that)."""
+    cur = conn.cursor()
+    try:
+        cur.execute("DELETE FROM auth.users WHERE id = %s", (user_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Email verification — 6-digit codes, 30-min TTL, 5 attempts max
+# ─────────────────────────────────────────────────────────────────────────────
+import secrets as _secrets  # noqa: E402 — local alias to avoid the param-name clash
+
+VERIFICATION_TTL_MIN = 30
+VERIFICATION_MAX_ATTEMPTS = 5
+
+
+def generate_verification_code() -> str:
+    """6-digit numeric code. randbelow gives a uniform distribution; modulo
+    on randint would bias the high digits."""
+    return f"{_secrets.randbelow(1_000_000):06d}"
+
+
+def store_verification_code(conn, user_id: int, code: str) -> None:
+    """Upsert a verification code for the user. Replaces any prior code
+    (so 'resend' doesn't accumulate stale rows)."""
+    code_hash = hashlib.sha256(code.encode()).hexdigest()
+    expires = datetime.now(timezone.utc) + timedelta(minutes=VERIFICATION_TTL_MIN)
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO auth.email_verifications (user_id, code_hash, expires_at, attempts)
+            VALUES (%s, %s, %s, 0)
+            ON CONFLICT (user_id) DO UPDATE
+                SET code_hash = EXCLUDED.code_hash,
+                    expires_at = EXCLUDED.expires_at,
+                    attempts = 0,
+                    created_at = NOW()
+            """,
+            (user_id, code_hash, expires),
         )
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+
+
+def verify_email_code(conn, email: str, code: str) -> tuple[bool, str]:
+    """Check the code, return (success, reason). On success, flips
+    auth.users.email_verified=true and deletes the verification row."""
+    user = get_user_by_email(conn, email)
+    if user is None:
+        return False, "Account not found."
+    if user["email_verified"]:
+        return True, "Already verified."
+
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT code_hash, expires_at, attempts FROM auth.email_verifications WHERE user_id = %s",
+            (user["id"],),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return False, "No verification code on file. Request a new one."
+        code_hash, expires_at, attempts = row
+
+        if attempts >= VERIFICATION_MAX_ATTEMPTS:
+            return False, "Too many failed attempts. Request a new code."
+        if expires_at < datetime.now(timezone.utc):
+            return False, "Verification code has expired. Request a new one."
+
+        if hashlib.sha256(code.encode()).hexdigest() != code_hash:
+            cur.execute(
+                "UPDATE auth.email_verifications SET attempts = attempts + 1 WHERE user_id = %s",
+                (user["id"],),
+            )
+            conn.commit()
+            return False, "Incorrect code."
+
+        # Success — flip the flag, drop the verification row.
+        cur.execute(
+            "UPDATE auth.users SET email_verified = TRUE WHERE id = %s",
+            (user["id"],),
+        )
+        cur.execute(
+            "DELETE FROM auth.email_verifications WHERE user_id = %s",
+            (user["id"],),
+        )
+        conn.commit()
+        return True, "Verified."
     except Exception:
         conn.rollback()
         raise

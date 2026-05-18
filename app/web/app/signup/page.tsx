@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
+import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { api, type AuthConfig } from "@/lib/api";
 
 export default function SignupPage() {
+  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -19,7 +22,7 @@ export default function SignupPage() {
 
   // Pull auth config so we know whether to render the CAPTCHA widget.
   useEffect(() => {
-    api.authConfig().then(setConfig).catch(() => setConfig({ captcha_enabled: false, captcha_provider: null, captcha_site_key: "" }));
+    api.authConfig().then(setConfig).catch(() => setConfig({ captcha_enabled: false, captcha_provider: null, captcha_site_key: "", email_verification_enabled: false }));
   }, []);
 
   // hCaptcha widget — loaded lazily and only when enabled. Done inline
@@ -55,8 +58,16 @@ export default function SignupPage() {
     }
     setSubmitting(true);
     try {
-      await api.signup(email, password, captchaToken ?? undefined);
-      setDone(true);
+      const r = await api.signup(email, password, captchaToken ?? undefined);
+      // If the API issued a verification code, send the user to the
+      // /verify-email page with the email prefilled. Otherwise (no SMTP
+      // configured) the signup already pre-verified — show the
+      // "request submitted, await admin" card.
+      if (r.verification_required) {
+        router.replace(`/verify-email?email=${encodeURIComponent(email)}`);
+      } else {
+        setDone(true);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg.replace(/^\d+\s\w+:\s*/, ""));
@@ -67,7 +78,13 @@ export default function SignupPage() {
 
   if (done) {
     return (
-      <div className="max-w-md mx-auto mt-10">
+      <div className="max-w-md mx-auto mt-10 px-4">
+        <Link href="/" className="flex flex-col items-center gap-3 mb-6">
+          <div className="w-20 h-20 rounded-md bg-ey-yellow flex items-center justify-center p-2 shadow-md">
+            <Image src="/logo.png" alt="Engagement Intelligence" width={64} height={64} className="object-contain" priority unoptimized />
+          </div>
+          <span className="text-sm font-medium text-ey-grey-700 tracking-wide">Newsroom</span>
+        </Link>
         <Card className="border-l-4 border-l-ey-yellow">
           <CardHeader>
             <CardTitle className="text-2xl">Request submitted</CardTitle>
@@ -92,7 +109,13 @@ export default function SignupPage() {
   }
 
   return (
-    <div className="max-w-md mx-auto mt-10">
+    <div className="max-w-md mx-auto mt-10 px-4">
+      <Link href="/" className="flex flex-col items-center gap-3 mb-6">
+        <div className="w-20 h-20 rounded-md bg-ey-yellow flex items-center justify-center p-2 shadow-md">
+          <Image src="/logo.png" alt="Engagement Intelligence" width={64} height={64} className="object-contain" priority unoptimized />
+        </div>
+        <span className="text-sm font-medium text-ey-grey-700 tracking-wide">Newsroom</span>
+      </Link>
       <Card>
         <CardHeader>
           <CardTitle className="text-2xl">Request access</CardTitle>

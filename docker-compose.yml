@@ -228,6 +228,16 @@ services:
       # local .env; blank value means the AI endpoints return a clean
       # 503 with a setup-hint message instead of crashing.
       GOOGLE_API_KEY:           ${GOOGLE_API_KEY:-}
+      # SMTP for /auth verification codes + admin notifications.
+      # Blank SMTP_PASSWORD = email feature disabled, signup auto-verifies.
+      SMTP_HOST:                ${SMTP_HOST:-}
+      SMTP_PORT:                ${SMTP_PORT:-587}
+      SMTP_USER:                ${SMTP_USER:-}
+      SMTP_PASSWORD:            ${SMTP_PASSWORD:-}
+      SMTP_FROM_NAME:           ${SMTP_FROM_NAME:-Engagement Intelligence}
+      SMTP_FROM_EMAIL:          ${SMTP_FROM_EMAIL:-}
+      ADMIN_NOTIFICATION_EMAIL: ${ADMIN_NOTIFICATION_EMAIL:-}
+      PUBLIC_WEB_URL:           ${PUBLIC_WEB_URL:-http://localhost:3000}
     ports:
       - "8001:8000"  # 8001 on host (8000 is a common dev-tool port collision)
     volumes:
