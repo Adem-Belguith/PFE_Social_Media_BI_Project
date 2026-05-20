@@ -16,7 +16,7 @@
 # .so files. Same fix as the Airflow image.
 # ─────────────────────────────────────────────────────────────────────────────
 
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 # Native runtime deps for lightgbm / xgboost shared libraries.
 RUN apt-get update && apt-get install -y --no-install-recommends \
