@@ -3,10 +3,10 @@
 # Bump deliberately, never with bare `>=`.
 
 # ── Database ──────────────────────────────────────────────────────────────────
-psycopg2-binary==2.9.11
+psycopg2-binary==2.9.12
 
 # ── Data / ML ─────────────────────────────────────────────────────────────────
-numpy==2.4.4
+numpy==2.4.6
 # pandas pinned below 3 because mlflow 3.12.0 still requires pandas<3
 # (the rest of the stack — numpy 2, lightgbm, prophet, scikit-learn —
 # works equally on 2.x and 3.x). Re-pin to 3.x once mlflow adds support.
