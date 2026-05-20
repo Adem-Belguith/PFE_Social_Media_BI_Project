@@ -152,24 +152,23 @@ jobs:
         # Config (exclude_dirs, skips) lives in pyproject.toml [tool.bandit].
         run: bandit -c pyproject.toml -r etl app/api -ll -ii
 
+      # Install the Trivy binary directly rather than via aquasecurity/trivy-action:
+      # recent action releases reference a setup-trivy sub-action whose pinned
+      # tag has been yanked (Unable to resolve aquasecurity/setup-trivy@v0.2.2),
+      # which breaks the composite at resolve time. The official install script
+      # is self-contained and pulls the latest scanner (newest vuln DB engine).
+      - name: Install Trivy
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+            | sh -s -- -b "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
       - name: Trivy filesystem scan (vulns + secrets)
         continue-on-error: true   # warn-only — see job header
-        uses: aquasecurity/trivy-action@v0.30.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: vuln,secret
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          format: table
+        run: trivy fs --scanners vuln,secret --severity CRITICAL,HIGH --ignore-unfixed --no-progress .
 
       - name: Generate SBOM (CycloneDX, via Trivy)
-        uses: aquasecurity/trivy-action@v0.30.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          format: cyclonedx
-          output: sbom.cyclonedx.json
+        run: trivy fs --format cyclonedx --output sbom.cyclonedx.json --no-progress .
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@v4
