@@ -78,3 +78,8 @@ htmlcov/
 # Standalone reference (integrated into app/api/ai/ and app/web/app/{news,studio,chat})
 /new project/
 .tmp_*
+
+# Power BI workbook — binary, exceeds GitHub's 100 MB file limit (118 MB).
+# Kept local-only; share via OneDrive/Drive or Git LFS if it must be versioned.
+DashboardPFE.pbix
+*.pbix

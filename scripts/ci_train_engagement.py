@@ -115,9 +115,11 @@ def main() -> int:
 ```
 </details>
 
-*Trained on the synthetic dataset checked into the repo. The daily Airflow
-DAG retrains on the live warehouse with full hyperparameters (400 trees
-vs 200 here) and the production winner from the weekly bake-off.*
+*Trained on the dataset checked into the repo under `data/` (real posts
+only — `load_fact_data(real_only=True)`), loaded into a throwaway Postgres
+for this run. The daily Airflow DAG retrains on the live warehouse with full
+hyperparameters (400 trees vs 200 here) and the production winner from the
+weekly bake-off.*
 """
     REPORT_PATH.write_text(report)
     log.info(f"wrote {REPORT_PATH}")

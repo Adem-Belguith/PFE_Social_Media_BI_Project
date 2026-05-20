@@ -1,0 +1,24 @@
+# Newsroom — development + CI-only tooling.
+# These are NOT needed to run the pipeline or serve the API; they're the
+# test / lint / security stack that CI installs on top of requirements.txt.
+# Kept separate so the runtime images (Dockerfile*, requirements.txt) stay lean.
+#
+#   pip install -r requirements.txt -r requirements-dev.txt
+
+# ── Testing ───────────────────────────────────────────────────────────────────
+# pytest itself is pinned in requirements.txt (used by the runtime test job too).
+# Coverage plugin — surfaces what fraction of etl/ + app/ the suite exercises.
+pytest-cov>=6,<8
+
+# ── Lint / format ─────────────────────────────────────────────────────────────
+# Pinned to match the version the CI `lint` job has always used.
+ruff==0.8.4
+
+# ── Security scanning ─────────────────────────────────────────────────────────
+# pip-audit  — dependency vulnerability scan (OWASP Dependency-Check equivalent
+#              for Python; reads installed packages + requirements against the
+#              PyPI Advisory DB / OSV).
+# bandit     — SAST for Python (the Checkmarx/Semgrep equivalent): flags
+#              hardcoded secrets, shell=True, weak crypto, etc.
+pip-audit>=2.7,<3
+bandit[toml]>=1.8,<2

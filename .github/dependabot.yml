@@ -1,0 +1,50 @@
+# Dependabot — automated dependency-update PRs + security advisories.
+# Complements the CI `security` job: pip-audit/Trivy *report* vulnerabilities,
+# Dependabot *opens the PR that fixes them*. Grouped + capped so the repo
+# isn't flooded with one PR per package every week.
+
+version: 2
+updates:
+  # ── Python (pip) — root requirements*.txt ─────────────────────────────────
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      # Bundle routine version bumps into one PR; security fixes still come
+      # through individually so they're easy to prioritise.
+      python-minor-and-patch:
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "python"]
+
+  # ── Node (npm) — Next.js web app ──────────────────────────────────────────
+  - package-ecosystem: npm
+    directory: "/app/web"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "javascript"]
+
+  # ── GitHub Actions — keep the workflow action versions current ────────────
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "ci"]
+
+  # ── Docker base images (Dockerfile, Dockerfile.api, Dockerfile.web) ───────
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "docker"]

@@ -70,7 +70,11 @@ def _row_hash(row: dict) -> str:
         "avg_view_duration_seconds", "engagement_total",
     ]
     payload = "|".join(str(row.get(k, "")) for k in metric_keys)
-    return hashlib.md5(payload.encode()).hexdigest()
+    # usedforsecurity=False: this MD5 is a change-detection fingerprint for
+    # CDC (has the row's metrics changed since last load?), not a security
+    # primitive. The flag documents that and keeps the hash available on
+    # FIPS-restricted hosts.
+    return hashlib.md5(payload.encode(), usedforsecurity=False).hexdigest()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
