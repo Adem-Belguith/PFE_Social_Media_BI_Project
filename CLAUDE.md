@@ -34,10 +34,20 @@ python -m etl.transform
 python -m etl.ml_predictions
 python -m etl.ml_predictions --dry-run   # train+score, no DB writes
 
-# Tests — pure Python, no DB required
-pytest tests\ -v
-pytest tests\test_data_quality.py::TestFullPipeline -v
+# Tests — layered by what they need (markers: `db`, `api`; see pyproject.toml)
+pip install -r requirements-dev.txt        # CI-only tooling: pytest-cov, ruff, pip-audit, bandit
+pytest -m "not db"                          # fast suite: unit + API smoke, no Postgres (what CI's `tests` job runs)
+pytest -m db                                # integration: auth lifecycle + ML end-to-end training (needs Postgres)
+pytest                                      # everything; `db` tests auto-skip if no DB is reachable
+pytest --cov --cov-report=term-missing      # with coverage (config in pyproject.toml [tool.coverage])
 pytest tests\test_data_quality.py::TestFullPipeline::test_near_dup_resolved -v
+# NOTE: running bare `pytest` locally with a Docker-pointing .env (PG_HOST=expressfm-db) makes
+# the `db` tests skip — the api tests load .env at import. Use `pytest -m db` (collects no api
+# module) or `$env:PG_HOST="localhost"` to run them against the host warehouse.
+
+# Security scans (CI `security` job — run locally before pushing app/api or etl changes)
+bandit -c pyproject.toml -r etl app/api -ll -ii   # SAST hard-gate (high sev + high conf)
+pip-audit -r requirements.txt --desc              # dependency vuln scan (warn-only in CI)
 
 # Airflow stack (Docker)
 .\deploy.ps1                        # first-time init + start
@@ -406,3 +416,37 @@ The `.pbix` predates Phase 3a/3b. Refreshing page-by-page; all measures + visual
 **Pending after Phase 6:**
 1. **Thesis writing** — architecture chapter, honest-validation methodology, results
 2. **DOCKERHUB_USERNAME** + **DOCKERHUB_TOKEN** repo secrets (one-time setup; only needed when manually triggering the `Release (Docker Hub)` workflow)
+
+**Test & CI/CD hardening — SHIPPED (commits `0cec683`, `26f4938`, `eb004b9`, 2026-05-20)**
+
+The auth + serving layer (Phase 4/5) had shipped with **zero tests**; the ML suite tested helpers but never trained a model end-to-end. This pass closed both gaps and brought CI up to a security-aware multi-stage pipeline. **Test count: 126 → 180** (+54).
+
+**Layered test suite** — split by what each layer needs, selected via pytest markers (registered in [pyproject.toml](pyproject.toml) `[tool.pytest.ini_options]` `markers`, enforced with `--strict-markers`):
+- **(unmarked) unit** — pure-Python, no external services. The existing `test_data_quality.py` (44) + `test_ml.py` (47) plus new [tests/test_auth_service.py](tests/test_auth_service.py) (15: bcrypt round-trip / 72-byte limit / SHA-256 token determinism / verification-code format).
+- **`api`** — [tests/test_api_smoke.py](tests/test_api_smoke.py) (9): FastAPI `TestClient` built **without** the `with` context so `lifespan` never fires — asserts the *degraded contract* (model not loaded → `/score` 503, `/health` 200, auth gating 401, `/openapi.json` wiring). No DB/MLflow needed, runs in the fast job.
+- **`db`** — needs a live Postgres; auto-skips when none is reachable (the `db_conn` fixture in [tests/conftest.py](tests/conftest.py) returns `None` → `pytest.skip`, so a bare `pytest` on a laptop without a DB stays green). Two files:
+  - [tests/test_auth_db.py](tests/test_auth_db.py) (20): full signup → verify → session → reset lifecycle against real SQL (case-insensitive email, duplicate raises, session expiry filter, blocking kills sessions, one-time reset tokens). Accounts use the reserved `@pytest.test` domain; the fixture tears them down after each test.
+  - [tests/test_ml_training.py](tests/test_ml_training.py) (10): **end-to-end** `train()`/`evaluate()` for engagement / performance / impressions / anomaly on the seeded warehouse — asserts finite predictions, coverage ∈ [0,1], calibrated probabilities sum to 1, conformal lower ≤ upper, residual σ > 0. Small `n_estimators` (path validation, not headline accuracy). Skips if the warehouse has < 80 fact rows or `staging.post_nlp_features` is absent (warehouse not fully `init_db`'d).
+
+**Test-isolation bug fixed:** [tests/test_api_smoke.py](tests/test_api_smoke.py) originally imported `app.api.main` at module top. That import runs `load_dotenv()`, and the repo `.env` sets `PG_HOST=expressfm-db` (Docker-internal, unreachable from host). So merely **collecting** the api module during a `-m db` run repointed `PG_*` and made every `db` test silently skip. Fixed by importing the app **lazily inside the `client` fixture** — collection now has no env side-effects. (CI is unaffected either way: no `.env` there, and the `tests`/`integration-tests` jobs are separate.)
+
+**CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) — now 6 job families** (mirrors the reference security-pipeline maturity: SAST + dependency scan + container scan + SBOM):
+- `tests` (matrix 3.11/3.13) — runs `-m "not db"` with `pytest-cov`; uploads `coverage.xml` (3.13 leg only).
+- `integration-tests` *(new)* — Postgres 16 service; runs `init_db → extract_load → transform`, then `pytest -m db`. This is why the ML-training + auth-DB tests actually execute in CI rather than skip.
+- `security` *(new)* — `pip-audit` (deps, warn-only), `bandit` (SAST, **hard gate** on our code at `-ll -ii`), Trivy fs scan (vuln+secret, warn-only), CycloneDX **SBOM** artifact.
+- `lint` (ruff), `web` (next lint + tsc), `docker-build` (matrix airflow/api/web) — unchanged.
+- **Gating policy:** bandit hard-fails; pip-audit + Trivy are `continue-on-error` (the torch/transformers stack carries advisories we can't unilaterally patch — visibility, not gating, same philosophy as the drift monitor).
+
+**[.github/dependabot.yml](.github/dependabot.yml)** *(new)* — weekly grouped update PRs for pip / npm (`app/web`) / github-actions / docker. Complements the `security` job: the scanners *report*, Dependabot *opens the fix PR*.
+
+**[requirements-dev.txt](requirements-dev.txt)** *(new)* — CI-only tooling (`pytest-cov`, `ruff==0.8.4`, `pip-audit`, `bandit[toml]`), kept out of the runtime images so `Dockerfile*` / `requirements.txt` stay lean.
+
+**Code fixes folded in:**
+- **bandit B324** (2 High findings): the CDC `row_hash` ([etl/extract_load.py](etl/extract_load.py)) and NLP `text_hash` ([etl/ml/nlp_features.py](etl/ml/nlp_features.py)) now pass `usedforsecurity=False` — they're fingerprints/cache keys, not crypto; the flag documents intent and works on FIPS hosts (digest is identical, all tests still pass). B615 (HF download without revision pin) added to `[tool.bandit] skips` with justification.
+- [scripts/ci_train_engagement.py](scripts/ci_train_engagement.py): corrected an inaccurate "synthetic dataset" line in the CML report (it trains on `data/`, real posts only).
+
+**Two CI gotchas hit while landing this (both action-resolution, not our code):**
+- `DashboardPFE.pbix` grew to **118 MB** (> GitHub's 100 MB hard limit) and the push was rejected. Untracked via `git rm --cached` + `*.pbix` added to [.gitignore](.gitignore) — the workbook is **local-only** now (share via Drive or Git LFS if it must be versioned).
+- `aquasecurity/trivy-action`: first pinned `@0.28.0` (tags are `v`-prefixed → unresolvable), then `@v0.30.0` resolved but the composite internally calls `aquasecurity/setup-trivy@v0.2.2`, a **yanked** sub-action tag. Final fix: drop the action entirely and **install the Trivy binary** via the official install script, then call the CLI (`trivy fs …`) — no transitive tag to break.
+
+**Still open:** **CD reframe** — make [.github/workflows/release.yml](.github/workflows/release.yml) git-tag-triggered + publish to GitHub Container Registry (the defensible "tag → image auto-builds & publishes" story without a deploy server). Not yet done.
