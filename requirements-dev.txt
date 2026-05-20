@@ -20,5 +20,5 @@ ruff==0.8.4
 #              PyPI Advisory DB / OSV).
 # bandit     — SAST for Python (the Checkmarx/Semgrep equivalent): flags
 #              hardcoded secrets, shell=True, weak crypto, etc.
-pip-audit>=2.7,<3
+pip-audit>=2.10.0,<3
 bandit[toml]>=1.8,<2
