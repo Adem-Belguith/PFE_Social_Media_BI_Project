@@ -108,7 +108,9 @@ def text_hash(title: str | None, description: str | None) -> str:
     The separator prevents collisions like ('foo', 'bar') vs ('foobar', '').
     """
     payload = f"{title or ''}|{description or ''}".encode()
-    return hashlib.md5(payload).hexdigest()
+    # usedforsecurity=False: this MD5 is a cache key (re-infer NLP only when
+    # the post text changes), not a security primitive — see module docstring.
+    return hashlib.md5(payload, usedforsecurity=False).hexdigest()
 
 
 def compute_text_stats(title: str | None, description: str | None) -> dict:

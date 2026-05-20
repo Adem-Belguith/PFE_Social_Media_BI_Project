@@ -345,14 +345,16 @@ def pass_logical_checks(record: dict, report: QualityReport) -> dict:
             report.record(pid, "logical_checks", "avg_view_duration_seconds",
                           api_avd, f"implied={implied_avd:.2f}", "FLAGGED")
 
-    # sum of engagement components vs engagement_total
+    # engagement_total is derived from likes + comments + shares + saves.
+    # Source exports occasionally omit one component (older exports pre-date `saves`),
+    # so we always recompute from atomic counts — they're the authoritative source.
     eng_sum = m["likes"] + m["comments"] + m["shares"] + m["saves"]
-    if m["engagement_total"] > 0 and eng_sum > 0:
-        ratio = eng_sum / m["engagement_total"]
-        if ratio > 1.05 or ratio < 0.80:
-            flags.append(f"engagement_sum_mismatch_ratio_{ratio:.2f}")
-            report.record(pid, "logical_checks", "engagement_total",
-                          m["engagement_total"], f"sum_of_parts={eng_sum}", "FLAGGED")
+    if m["engagement_total"] != eng_sum:
+        old = m["engagement_total"]
+        m["engagement_total"] = eng_sum
+        flags.append("engagement_total_recomputed_from_parts")
+        report.record(pid, "logical_checks", "engagement_total",
+                      old, eng_sum, "CORRECTED")
 
     # CTR = clicks / impressions — cross-check
     if m["impressions"] > 0:
@@ -719,6 +721,17 @@ def clean_and_validate(
             r.setdefault("quality_flags", []).append("video_views_re_capped_post_outlier")
             report.record(r["post_id"], "logical_checks", "video_views",
                           ">impressions", m["impressions"], "CAPPED")
+        # engagement_total is in OUTLIER_METRICS so it gets capped to the IQR
+        # upper fence, but likes/comments/shares/saves are NOT capped — that
+        # leaves the stored total smaller than the sum of its parts. Re-derive
+        # from atomic counts so the warehouse stays internally consistent.
+        eng_sum = m.get("likes", 0) + m.get("comments", 0) + m.get("shares", 0) + m.get("saves", 0)
+        if m.get("engagement_total", 0) != eng_sum:
+            old = m.get("engagement_total", 0)
+            m["engagement_total"] = eng_sum
+            r.setdefault("quality_flags", []).append("engagement_total_re_derived_post_outlier")
+            report.record(r["post_id"], "logical_checks", "engagement_total",
+                          old, eng_sum, "CORRECTED")
     if rescued:
         log.info(
             f"  [consistency rescue] re-capped reach > impressions on "

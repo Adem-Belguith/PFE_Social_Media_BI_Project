@@ -38,10 +38,145 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Run pytest
-        run: pytest
+      - name: Run unit + API tests with coverage
+        # `-m "not db"` excludes the Postgres-backed integration tests (those
+        # run in the dedicated integration-tests job below). Coverage is
+        # measured here on the no-DB suite; config lives in pyproject.toml.
+        run: pytest -m "not db" --cov --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage report
+        # One copy is enough — only publish from the 3.13 leg of the matrix.
+        if: matrix.python-version == '3.13'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          retention-days: 14
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Integration tests — the DB-backed auth lifecycle (signup → verify →
+  # session → reset) against a throwaway Postgres. Marked `db` in the suite;
+  # the db_conn fixture auto-skips them when no DB is reachable, so they
+  # only really execute here (and on a dev box with the warehouse up).
+  # ────────────────────────────────────────────────────────────────────────
+  integration-tests:
+    name: pytest -m db (Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: expressfm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d expressfm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_HOST: localhost
+      PG_PORT: "5432"
+      PG_DB: expressfm
+      PG_USER: postgres
+      PG_PASSWORD: password
+      # No MLflow server in CI — the ML training tests call train()/evaluate()
+      # directly (not the runner), but set the local-file-store fallback so
+      # any incidental mlflow import doesn't try to reach a tracking server.
+      MLFLOW_TRACKING_URI: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"   # match the Airflow image's Python
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # CPU-only torch first (same trick as Dockerfile.api / model-report)
+          # so the heavy CUDA wheels aren't pulled on a Linux runner.
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.10,<3"
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      # Populate the warehouse so the ML training tests (test_ml_training.py)
+      # have facts to train on. Without this they skip gracefully — but in CI
+      # we want them to actually run. The auth tests don't need this (their
+      # fixture creates the auth schema itself), so this also covers them.
+      - name: Initialise schemas (staging + warehouse + ML)
+        run: python scripts/init_db.py
+      - name: Extract & load (staging)
+        run: python -m etl.extract_load
+      - name: Transform (warehouse star schema)
+        run: python -m etl.transform
+
+      - name: Run DB integration tests (auth lifecycle + ML training)
+        run: pytest -m db
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Security — dependency vuln scan, SAST, container/filesystem scan, SBOM.
+  # Mirrors the security stage in the reference pipeline (OWASP Dependency
+  # Check → pip-audit, Checkmarx SAST → bandit, Trivy container scan, SBOM).
+  #
+  # Gating policy: bandit hard-fails on our OWN code's high-severity findings.
+  # pip-audit + Trivy are WARN-ONLY (continue-on-error) because the heavy ML
+  # stack (torch/transformers/etc.) routinely carries advisories we can't
+  # unilaterally patch — surfacing them is the goal, not blocking the demo.
+  # Same warn-only philosophy as the pipeline's drift monitor.
+  # ────────────────────────────────────────────────────────────────────────
+  security:
+    name: security scans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install scanners
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: pip-audit (dependency vulnerabilities)
+        continue-on-error: true   # warn-only — see job header
+        run: pip-audit -r requirements.txt --desc
+
+      - name: bandit (Python SAST)
+        # Hard gate on OUR code: high severity + high confidence only.
+        # Config (exclude_dirs, skips) lives in pyproject.toml [tool.bandit].
+        run: bandit -c pyproject.toml -r etl app/api -ll -ii
+
+      - name: Trivy filesystem scan (vulns + secrets)
+        continue-on-error: true   # warn-only — see job header
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: table
+
+      - name: Generate SBOM (CycloneDX, via Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: cyclonedx
+          output: sbom.cyclonedx.json
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cyclonedx.json
+          retention-days: 90
 
   # ────────────────────────────────────────────────────────────────────────
   # Lint — ruff (also catches the import-error class of bug we fixed in 4.x)
