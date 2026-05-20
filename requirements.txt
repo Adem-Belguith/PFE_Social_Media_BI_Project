@@ -46,7 +46,7 @@ networkx==3.6.1
 # image bloat becomes an issue, split these into a `requirements-nlp.txt` and
 # omit from the Airflow image — score_nlp_features() degrades gracefully if
 # the libs are missing.
-torch>=2.10,<3
+torch>=2.12.0,<3
 # transformers 4.x — pinned below 5.x because 5.0 introduced a regression
 # that misidentifies XLM-R's SentencePiece tokenizer files as tiktoken format
 # and crashes when loading cardiffnlp/twitter-xlm-roberta-base-sentiment.
