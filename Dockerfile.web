@@ -13,7 +13,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── Stage 1: deps ──────────────────────────────────────────────────────────
-FROM node:20-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /opt/web
 COPY app/web/package.json app/web/package-lock.json* ./
 # Use npm ci when a lockfile is present (reproducible). Falls back to
@@ -21,7 +21,7 @@ COPY app/web/package.json app/web/package-lock.json* ./
 RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
 # ── Stage 2: builder ───────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /opt/web
 COPY --from=deps /opt/web/node_modules ./node_modules
 COPY app/web/ ./
@@ -37,7 +37,7 @@ ENV NEXT_PUBLIC_RECAPTCHA_SITE_KEY=$NEXT_PUBLIC_RECAPTCHA_SITE_KEY
 RUN npm run build
 
 # ── Stage 3: runner ────────────────────────────────────────────────────────
-FROM node:20-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /opt/web
 
 ENV NODE_ENV=production \
