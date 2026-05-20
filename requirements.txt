@@ -122,7 +122,7 @@ email-validator>=2,<3
 google-genai>=1.0,<2
 feedparser>=6.0,<7
 beautifulsoup4>=4.12,<5
-lxml>=5,<6
+lxml>=6.1.1,<7
 python-dotenv>=1.0,<2
 
 # ── Testing ───────────────────────────────────────────────────────────────────
