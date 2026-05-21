@@ -390,6 +390,15 @@ services:
       # Loosen the file-permissions warning on first start (the volume is
       # owned by the host user, n8n's strict 0600 check spams a warning).
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "false"
+      # SMTP passthrough (from .env, same creds the API uses for auth emails).
+      # Lets the Daily Editorial Brief workflow's email credential reference
+      # ={{ $env.SMTP_* }} so the Gmail app-password lives ONLY in .env —
+      # never typed into the n8n UI or committed.
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
     volumes:
       - n8n_data:/home/node/.n8n
       # Mount the starter workflows read-only so the user can import them
