@@ -84,6 +84,7 @@ jobs:
           REPO=$(echo "$REPO" | tr '[:upper:]' '[:lower:]')
           echo "tags=${REPO}:${VERSION},${REPO}:latest" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
           echo "Will push: ${REPO}:${VERSION} and ${REPO}:latest"
 
       - name: Build + push
@@ -108,4 +109,4 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "**Tags:** \`${{ steps.meta.outputs.tags }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "**Commit:** \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "**Pull:** \`docker pull ghcr.io/${{ github.repository_owner }}/expressfm-${{ matrix.image }}:${{ steps.meta.outputs.version }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Pull:** \`docker pull ${{ steps.meta.outputs.repo }}:${{ steps.meta.outputs.version }}\`" >> "$GITHUB_STEP_SUMMARY"
