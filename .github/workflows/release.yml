@@ -1,96 +1,111 @@
-name: Release (Docker Hub)
+name: Release (GHCR)
 
-# Manual-only — push the Airflow image to Docker Hub under a chosen tag.
+# Continuous delivery: pushing a semver git tag (v1.2.3) builds all three
+# service images and publishes them to the GitHub Container Registry (GHCR).
 #
-# Why manual: auto-pushing on every commit to main would burn ~3 GB of
-# Docker Hub bandwidth per merge for an image that the local stack
-# normally re-uses across rebuilds. Release is an intentional action.
+# Why GHCR (not Docker Hub):
+#   - Uses the built-in GITHUB_TOKEN — NO external secrets to configure.
+#   - Images live next to the repo (ghcr.io/<owner>/newsroom-<svc>).
+#   - Gives the defensible "tag -> image auto-builds & publishes" CD story
+#     without needing a deploy server.
 #
-# To trigger:
-#   GitHub UI → Actions tab → "Release (Docker Hub)" → "Run workflow"
-#   → fill in `tag` (e.g. "v0.4.7" or "phase-3b") → run.
+# To cut a release:
+#   git tag v1.0.0
+#   git push origin v1.0.0
 #
-# Required GitHub Secrets (Settings → Secrets and variables → Actions):
-#   - DOCKERHUB_USERNAME : your Docker Hub login (e.g. "ademblggg")
-#   - DOCKERHUB_TOKEN    : an access token (NOT your password) created
-#                          at https://hub.docker.com/settings/security
-#                          with "Read, Write, Delete" scope on the repo
-#                          "ademblggg/newsroom".
+# Or run manually (Actions tab -> "Release (GHCR)" -> Run workflow) and pass
+# a tag — useful for ad-hoc demo builds off a branch.
 #
-# Only the Airflow image is published. The api + web images are built
-# locally on `docker compose up` and never pushed — they're the
-# developer experience layer, not the deploy artifact.
+# Images published (each as :<tag> AND :latest):
+#   ghcr.io/<owner>/newsroom-airflow   (Dockerfile)
+#   ghcr.io/<owner>/newsroom-api       (Dockerfile.api)
+#   ghcr.io/<owner>/newsroom-web       (Dockerfile.web)
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag to publish (e.g. v0.4.7, phase-3b, demo-2026-05). Will be pushed as ademblggg/newsroom:<tag> AND ademblggg/newsroom:latest."
+        description: "Tag to publish (e.g. v1.0.0, demo-2026-05). Required for manual runs."
         required: true
         type: string
-      latest:
-        description: "Also retag as :latest (uncheck to publish only the explicit tag)."
-        required: false
-        type: boolean
-        default: true
+
+permissions:
+  contents: read
+  packages: write          # required to push to GHCR with GITHUB_TOKEN
 
 concurrency:
-  # Only one release at a time. A second click while the first runs
-  # would queue (default Actions behaviour) — explicit `cancel-in-progress
-  # false` makes the intent obvious.
-  group: release
+  # One release per ref. A second tag push while the first runs queues
+  # rather than cancels — releases are intentional, not interruptible.
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  push-airflow:
-    name: build + push ademblggg/newsroom:${{ inputs.tag }}
+  release:
+    name: build + push newsroom-${{ matrix.image }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false       # one image failing shouldn't abort the others
+      matrix:
+        include:
+          - image: airflow
+            dockerfile: Dockerfile
+          - image: api
+            dockerfile: Dockerfile.api
+          - image: web
+            dockerfile: Dockerfile.web
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Authenticate to Docker Hub
+      - name: Authenticate to GHCR
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Compute image tags
-        id: tags
+        id: meta
         run: |
-          REPO="${{ secrets.DOCKERHUB_USERNAME }}/newsroom"
-          TAGS="${REPO}:${{ inputs.tag }}"
-          if [ "${{ inputs.latest }}" = "true" ]; then
-            TAGS="${TAGS},${REPO}:latest"
+          # Tag comes from the pushed git ref (refs/tags/v1.0.0 -> v1.0.0)
+          # or the manual workflow_dispatch input.
+          if [ -n "${{ inputs.tag }}" ]; then
+            VERSION="${{ inputs.tag }}"
+          else
+            VERSION="${GITHUB_REF#refs/tags/}"
           fi
-          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-          echo "Will push: ${TAGS}"
+          # GHCR repo paths must be lowercase.
+          REPO="ghcr.io/${{ github.repository_owner }}/newsroom-${{ matrix.image }}"
+          REPO=$(echo "$REPO" | tr '[:upper:]' '[:lower:]')
+          echo "tags=${REPO}:${VERSION},${REPO}:latest" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Will push: ${REPO}:${VERSION} and ${REPO}:latest"
 
       - name: Build + push
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: Dockerfile
+          file: ${{ matrix.dockerfile }}
           push: true
-          tags: ${{ steps.tags.outputs.tags }}
-          # Reuse the cache the daily CI builds populate — first release
-          # build hits a warm cache and finishes in ~3 min instead of ~12.
-          cache-from: type=gha,scope=airflow
-          cache-to: type=gha,mode=max,scope=airflow
-          # Inject the release tag as an OCI annotation so `docker inspect`
-          # and Docker Hub's tag page show what shipped without needing
-          # the registry's separate tag UI.
+          tags: ${{ steps.meta.outputs.tags }}
+          # Reuse the per-image cache the ci.yml docker-build job populates —
+          # a release build off main hits a warm cache.
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ inputs.tag }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
 
       - name: Summary
         run: |
-          echo "### Release published" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Released newsroom-${{ matrix.image }}" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "**Tag:** \`${{ inputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Tags:** \`${{ steps.meta.outputs.tags }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "**Commit:** \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "**Pulls:** \`docker pull ${{ secrets.DOCKERHUB_USERNAME }}/newsroom:${{ inputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Pull:** \`docker pull ghcr.io/${{ github.repository_owner }}/newsroom-${{ matrix.image }}:${{ steps.meta.outputs.version }}\`" >> "$GITHUB_STEP_SUMMARY"

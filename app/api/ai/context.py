@@ -124,7 +124,6 @@ def _build_context() -> NewsroomContext:
                             ELSE 0 END) AS avg_er
             FROM warehouse.fact_post_metrics f
             JOIN warehouse.dim_program pr ON pr.program_id = f.program_id
-            WHERE f.post_id NOT LIKE 'syn-%'
             GROUP BY pr.program_name, pr.category
             ORDER BY avg_er DESC
             """
@@ -142,7 +141,6 @@ def _build_context() -> NewsroomContext:
                             ELSE 0 END) AS avg_er
             FROM warehouse.fact_post_metrics f
             JOIN warehouse.dim_platform pl ON pl.platform_id = f.platform_id
-            WHERE f.post_id NOT LIKE 'syn-%'
             GROUP BY pl.platform_name
             ORDER BY avg_er DESC
             """
@@ -157,7 +155,7 @@ def _build_context() -> NewsroomContext:
             SELECT city_name, COUNT(*) AS n
             FROM warehouse.fact_post_metrics f
             JOIN warehouse.dim_city c ON c.city_id = f.city_id
-            WHERE f.post_id NOT LIKE 'syn-%' AND c.city_name <> 'Unknown'
+            WHERE c.city_name <> 'Unknown'
             GROUP BY city_name
             ORDER BY n DESC
             LIMIT 5
@@ -176,7 +174,6 @@ def _build_context() -> NewsroomContext:
             FROM warehouse.fact_post_metrics f
             JOIN warehouse.dim_platform pl ON pl.platform_id = f.platform_id
             JOIN warehouse.dim_date d ON d.date_id = f.date_id
-            WHERE f.post_id NOT LIKE 'syn-%'
             GROUP BY pl.platform_name, d.day_of_week, f.published_hour
             HAVING COUNT(*) >= 3
             ORDER BY avg_er DESC
@@ -206,7 +203,6 @@ def _build_context() -> NewsroomContext:
                 SELECT MAX(model_version) FROM warehouse.ml_anomaly_flags
             )
               AND a.anomaly_category = 'VIRAL'
-              AND a.post_id NOT LIKE 'syn-%'
             ORDER BY a.scored_at DESC
             LIMIT 5
             """
@@ -221,8 +217,7 @@ def _build_context() -> NewsroomContext:
 
         # Total post count + model version (handy for chat answers)
         cur.execute(
-            "SELECT COUNT(*) FROM warehouse.fact_post_metrics "
-            "WHERE post_id NOT LIKE 'syn-%'"
+            "SELECT COUNT(*) FROM warehouse.fact_post_metrics"
         )
         total_posts = int(cur.fetchone()[0])
 
