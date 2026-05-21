@@ -1,0 +1,94 @@
+{
+  "name": "Daily Editorial Brief → email",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-daily-7am",
+      "name": "Schedule: daily 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH latest AS (SELECT MAX(model_version) AS v FROM warehouse.ml_anomaly_flags), top_viral AS (SELECT f.title, p.platform_name, ROUND((a.actual_engagement*100)::numeric,2) AS er, ROUND(a.residual_zscore::numeric,2) AS z FROM warehouse.ml_anomaly_flags a JOIN warehouse.fact_post_metrics f ON f.post_id=a.post_id JOIN warehouse.dim_platform p ON p.platform_id=f.platform_id WHERE a.anomaly_category='VIRAL' AND a.model_version=(SELECT v FROM latest) ORDER BY a.residual_zscore DESC LIMIT 1), counts AS (SELECT COUNT(*) FILTER (WHERE anomaly_category='VIRAL') AS viral_count, COUNT(*) FILTER (WHERE anomaly_category='UNDERPERFORMED') AS under_count FROM warehouse.ml_anomaly_flags WHERE model_version=(SELECT v FROM latest)), totals AS (SELECT COUNT(*) AS total_posts, ROUND((SUM(engagement_total)::numeric/NULLIF(SUM(reach),0)*100),2) AS avg_er FROM warehouse.fact_post_metrics), best_slot AS (SELECT d.day_of_week AS day, f.published_hour AS hour, ROUND((SUM(f.engagement_total)::numeric/NULLIF(SUM(f.reach),0)*100),2) AS er FROM warehouse.fact_post_metrics f JOIN warehouse.dim_date d ON d.date_id=f.date_id GROUP BY d.day_of_week, f.published_hour HAVING COUNT(*)>=10 ORDER BY er DESC LIMIT 1) SELECT tv.title AS viral_title, tv.platform_name AS viral_platform, tv.er AS viral_er, tv.z AS viral_z, c.viral_count, c.under_count, t.total_posts, t.avg_er, bs.day AS best_day, bs.hour AS best_hour, bs.er AS best_er, (SELECT v FROM latest) AS model_version FROM top_viral tv, counts c, totals t, best_slot bs",
+        "options": {}
+      },
+      "id": "postgres-brief-query",
+      "name": "Postgres: brief data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 300],
+      "credentials": {
+        "postgres": {
+          "id": "expressfm-warehouse",
+          "name": "Express FM warehouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });\nconst hr = String(r.best_hour ?? '').padStart(2, '0');\nconst posts = r.total_posts != null ? Number(r.total_posts).toLocaleString() : '\\u2014';\nconst subject = '\\u2600 Express FM \\u2014 Daily Intelligence Brief (' + today + ')';\nconst html =\n  '<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#2E2E38;border:1px solid #e5e5e5;\">' +\n  '<div style=\"background:#2E2E38;padding:22px;text-align:center;\">' +\n  '<div style=\"color:#FFE600;font-size:22px;font-weight:bold;\">Express FM \\u00d7 EY</div>' +\n  '<div style=\"color:#ffffff;font-size:13px;margin-top:4px;\">Daily Intelligence Brief \\u2014 ' + today + '</div>' +\n  '</div>' +\n  '<div style=\"padding:24px;background:#ffffff;\">' +\n  '<h2 style=\"font-size:15px;margin:0 0 6px;border-bottom:2px solid #FFE600;padding-bottom:6px;\">\\ud83d\\udd25 Top viral post</h2>' +\n  '<p style=\"font-size:15px;font-weight:bold;margin:8px 0 2px;\">' + (r.viral_title || '\\u2014') + '</p>' +\n  '<p style=\"color:#747480;margin:0;font-size:13px;\">' + (r.viral_platform || '\\u2014') + ' \\u00b7 ER ' + (r.viral_er ?? '\\u2014') + '% \\u00b7 ' + (r.viral_z ?? '\\u2014') + '\\u03c3 above expected</p>' +\n  '<h2 style=\"font-size:15px;margin:24px 0 6px;border-bottom:2px solid #FFE600;padding-bottom:6px;\">\\ud83d\\udcca Pipeline summary</h2>' +\n  '<table style=\"width:100%;font-size:14px;border-collapse:collapse;\">' +\n  '<tr><td style=\"padding:4px 0;\">Viral detected</td><td style=\"text-align:right;font-weight:bold;\">' + (r.viral_count ?? 0) + '</td></tr>' +\n  '<tr><td style=\"padding:4px 0;\">Underperformers</td><td style=\"text-align:right;font-weight:bold;\">' + (r.under_count ?? 0) + '</td></tr>' +\n  '<tr><td style=\"padding:4px 0;\">Avg ER (by reach)</td><td style=\"text-align:right;font-weight:bold;\">' + (r.avg_er ?? '\\u2014') + '%</td></tr>' +\n  '<tr><td style=\"padding:4px 0;\">Total posts</td><td style=\"text-align:right;font-weight:bold;\">' + posts + '</td></tr>' +\n  '</table>' +\n  '<h2 style=\"font-size:15px;margin:24px 0 6px;border-bottom:2px solid #FFE600;padding-bottom:6px;\">\\u23f0 Best time to post</h2>' +\n  '<p style=\"font-size:15px;margin:8px 0;\">' + (r.best_day || '\\u2014') + ' at ' + hr + ':00 \\u2014 historically ' + (r.best_er ?? '\\u2014') + '% ER</p>' +\n  '<p style=\"color:#747480;font-size:12px;margin-top:24px;\">\\ud83e\\udd16 Model ' + (r.model_version || '\\u2014') + ' @production \\u00b7 Automated nightly by n8n</p>' +\n  '</div></div>';\nreturn [{ json: { subject, html } }];"
+      },
+      "id": "code-build-html",
+      "name": "Code: build HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "Express FM x EY <CHANGE_ME@gmail.com>",
+        "toEmail": "CHANGE_ME_recipient@example.com",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "id": "email-send-brief",
+      "name": "Email: send brief",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1000, 300],
+      "credentials": {
+        "smtp": {
+          "id": "express-fm-smtp",
+          "name": "Express FM Gmail SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule: daily 07:00": {
+      "main": [[{ "node": "Postgres: brief data", "type": "main", "index": 0 }]]
+    },
+    "Postgres: brief data": {
+      "main": [[{ "node": "Code: build HTML", "type": "main", "index": 0 }]]
+    },
+    "Code: build HTML": {
+      "main": [[{ "node": "Email: send brief", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "express-fm", "createdAt": "2026-05-21T00:00:00.000Z" },
+    { "name": "editorial", "createdAt": "2026-05-21T00:00:00.000Z" }
+  ]
+}
