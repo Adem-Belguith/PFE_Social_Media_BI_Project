@@ -52,10 +52,20 @@ jobs:
         include:
           - image: airflow
             dockerfile: Dockerfile
+            build_args: ""
           - image: api
             dockerfile: Dockerfile.api
+            build_args: ""
+          # web bakes public NEXT_PUBLIC_* config at build time (Next.js inlines
+          # it). The reCAPTCHA SITE key is public (it ships in the browser), so it
+          # lives in a GitHub Actions VARIABLE, not a secret. Set it under
+          # Settings -> Secrets and variables -> Actions -> Variables. Empty =
+          # captcha disabled in the published image (graceful demo mode).
           - image: web
             dockerfile: Dockerfile.web
+            build_args: |
+              NEXT_PUBLIC_RECAPTCHA_SITE_KEY=${{ vars.NEXT_PUBLIC_RECAPTCHA_SITE_KEY }}
+              NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || 'http://localhost:8001' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -94,6 +104,9 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          # Empty for airflow/api; carries NEXT_PUBLIC_* for the web image so
+          # the published bundle has the reCAPTCHA site key + API URL baked in.
+          build-args: ${{ matrix.build_args }}
           # Reuse the per-image cache the ci.yml docker-build job populates —
           # a release build off main hits a warm cache.
           cache-from: type=gha,scope=${{ matrix.image }}

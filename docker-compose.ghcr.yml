@@ -1,0 +1,30 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# docker-compose.ghcr.yml — run the FULL stack from GHCR-published images
+# ─────────────────────────────────────────────────────────────────────────────
+# Overrides ONLY the three services built from this repo's Dockerfiles so they
+# pull from GitHub Container Registry instead of building locally. Every stock
+# service (postgres, mlflow, pgadmin, prometheus, grafana, n8n) keeps its public
+# image from docker-compose.yml unchanged — those are upstream images, not ours.
+#
+# This runs the EXACT artifacts the release workflow published — i.e. the
+# "deployed" application, not local builds. The demo money-shot: the whole stack
+# running from versioned registry images.
+#
+# Usage (explicit -f flags exclude the dev docker-compose.override.yml):
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+#
+# Requires the three GHCR packages to be public (or `docker login ghcr.io`).
+# Pin a release instead of :latest by swapping the tag, e.g. :v1.0.0.
+# ─────────────────────────────────────────────────────────────────────────────
+services:
+  airflow-init:
+    image: ghcr.io/adem-belguith/newsroom-airflow:latest
+  airflow-scheduler:
+    image: ghcr.io/adem-belguith/newsroom-airflow:latest
+  airflow-webserver:
+    image: ghcr.io/adem-belguith/newsroom-airflow:latest
+  api:
+    image: ghcr.io/adem-belguith/newsroom-api:latest
+  web:
+    image: ghcr.io/adem-belguith/newsroom-web:latest
