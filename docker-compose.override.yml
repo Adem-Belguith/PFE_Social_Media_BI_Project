@@ -1,0 +1,25 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# docker-compose.override.yml — LOCAL DEV ONLY
+# ─────────────────────────────────────────────────────────────────────────────
+# Docker Compose automatically merges this file on top of docker-compose.yml
+# for local `docker compose` commands. It bind-mounts the API's source so code
+# edits take effect with a quick `docker compose restart api` — no image rebuild,
+# no dependency re-download.
+#
+# Production / CI/CD does NOT use this file (build with
+# `docker compose -f docker-compose.yml ...` or the release workflow), so the
+# shipped image stays immutable with source baked in (see Dockerfile.api).
+#
+# Paths mirror Dockerfile.api's COPY targets:
+#   app/    -> /opt/app/app/
+#   etl/    -> /opt/app/etl/
+#   config/ -> /opt/app/config/
+#
+# After editing any mounted file:  docker compose restart api
+# ─────────────────────────────────────────────────────────────────────────────
+services:
+  api:
+    volumes:
+      - ./app/api:/opt/app/app/api
+      - ./etl:/opt/app/etl
+      - ./config:/opt/app/config

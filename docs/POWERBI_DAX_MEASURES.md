@@ -404,6 +404,22 @@ After adding, set the column's Data type to **Date** (drops the time portion). T
 - Action type: Bookmark
 - Bookmark: `Clear Filters` (created with all slicers cleared, Data + Display + Current page all enabled in bookmark properties)
 
+### Share-of-total utility measure (used by the Share of Impressions donut)
+
+```DAX
+-- A slice's % of total impressions. Adapts to whatever dimension slices it
+-- (platform, city, program). Use ALL for absolute share of the whole dataset;
+-- swap to ALLSELECTED if you want the share to respect page/slicer filters.
+Impressions Share % =
+DIVIDE (
+    SUM ( 'warehouse fact_post_metrics'[impressions] ),
+    CALCULATE (
+        SUM ( 'warehouse fact_post_metrics'[impressions] ),
+        ALL ( 'warehouse fact_post_metrics' )
+    )
+) * 100
+```
+
 ---
 
 ## Page 3 — Programs & Content
@@ -493,12 +509,313 @@ All other measures used on Page 3 (`Total Impressions`, `Total Watch Hours`, `To
 
 ---
 
-## Page 4 — Audience & Hashtags _(TBD — pending screenshot)_
+## Page 4 — Audience & Hashtags
 
-## Page 4 — Audience & Hashtags _(TBD — pending screenshot)_
+### Existing hashtag measures (reviewed, fixed where needed)
 
-## Page 5 — Timing Intelligence _(TBD — pending screenshot)_
+```DAX
+-- Aggregate ER for hashtags (engagement / reach)
+Hashtag Avg ER by Reach % =
+DIVIDE (
+    SUM ( 'warehouse fact_hashtag_performance'[engagement_total] ),
+    SUM ( 'warehouse fact_hashtag_performance'[reach] ),
+    0
+) * 100
 
-## Page 6 — ML Insights _(TBD — pending screenshot)_
+Hashtag Avg Impressions per Post =
+DIVIDE (
+    SUM ( 'warehouse fact_hashtag_performance'[impressions] ),
+    SUM ( 'warehouse fact_hashtag_performance'[post_count] ),
+    0
+)
 
-## Page 7 — Monitoring Intelligence _(TBD — pending screenshot)_
+Hashtag Avg CTR % =
+DIVIDE (
+    SUM ( 'warehouse fact_hashtag_performance'[clicks] ),
+    SUM ( 'warehouse fact_hashtag_performance'[impressions] ),
+    0
+) * 100
+
+-- Composite: avg impressions per post × weighted ER
+Hashtag Efficiency Score =
+VAR avgImpPerPost =
+    DIVIDE (
+        SUM ( 'warehouse fact_hashtag_performance'[impressions] ),
+        SUM ( 'warehouse fact_hashtag_performance'[post_count] ),
+        0
+    )
+VAR weightedER =
+    DIVIDE (
+        SUM ( 'warehouse fact_hashtag_performance'[engagement_total] ),
+        SUM ( 'warehouse fact_hashtag_performance'[reach] ),
+        0
+    ) * 100
+RETURN
+    avgImpPerPost * weightedER
+
+Total Impressions hashtag =
+SUM ( 'warehouse fact_hashtag_performance'[impressions] )
+
+-- FIXED: was COUNTROWS(fact_hashtag_performance) which counts aggregation rows
+-- (hashtag × platform × program × date), NOT posts. Now SUM(post_count). Also
+-- renamed from "Total Posts" to avoid collision with the Page 1 measure.
+Total Posts (Hashtag) =
+SUM ( 'warehouse fact_hashtag_performance'[post_count] )
+```
+
+### New graph-feature measures (Phase 3a step 7 — hashtag co-occurrence network)
+
+```DAX
+-- Influence in the co-occurrence graph (#tunisie = 0.11, the highest)
+Hashtag PageRank =
+AVERAGE ( 'warehouse ml_hashtag_performance'[pagerank] )
+
+-- How much the hashtag bridges topic communities
+-- (#tunisie = 0.90, the sole bridge; everything else = 0.00)
+Hashtag Betweenness =
+AVERAGE ( 'warehouse ml_hashtag_performance'[betweenness_centrality] )
+
+-- Which auto-discovered Louvain community the hashtag belongs to
+Hashtag Community =
+SELECTEDVALUE ( 'warehouse ml_hashtag_performance'[community_label] )
+
+Hashtag Community Size =
+SELECTEDVALUE ( 'warehouse ml_hashtag_performance'[community_size] )
+
+-- For the Communities treemap: count of hashtags per community
+Community Hashtag Count =
+DISTINCTCOUNT ( 'warehouse ml_hashtag_performance'[hashtag] )
+```
+
+### Page 4 layout (city block on top, hashtag block below)
+
+| Row | Content |
+|---|---|
+| 1 | Header (EY logo + "Audience & Hashtags" + Report Subtitle) |
+| 2 | `All ▼` dropdown · 8 city buttons (Unknown removed via "is not" filter) · Date slicer (`PostDate`) · Reset button |
+| 3 | Impressions by City (bar) · City Performance Summary (table) |
+| 4 | Top 15 Hashtags by Impressions (bar) · Hashtag Efficiency — Reach vs Engagement (scatter) · **Hashtag Communities (treemap, NEW)** |
+| 5 | Hashtag Performance Detail (table — enriched with graph metrics) |
+
+**Hashtag Performance Detail columns:**
+`hashtag` → `Total Posts (Hashtag)` → `Total Impressions hashtag` → `Hashtag Efficiency Score` → `Hashtag Avg ER by Reach %` → `Hashtag Avg CTR %` → **`Hashtag Community` → `Hashtag Community Size` → `Hashtag PageRank` → `Hashtag Betweenness`**. Sort by `Hashtag PageRank` descending.
+
+**Hashtag Communities treemap config:**
+- Visual: Treemap
+- Category/Group: `'warehouse ml_hashtag_performance'[community_label]`
+- Values: `[Community Hashtag Count]`
+- Title: "Hashtag Communities (Auto-Discovered)"
+- Shows: #tunisie (16), #businesstn (9), #techtn (6), #media (4)
+
+**Removed:** "Posts Distribution by City" donut — redundant with the Impressions by City bar + City Performance table (city data shown 3 ways).
+
+**"Unknown" city removed:** visual-level (or page-level) filter `city_name` "is not" `Unknown` on the city slicer. Represents posts with no `top_city` in the source export.
+
+### Folder for measures (`Page 4 - Audience & Hashtags`)
+
+- `Hashtag Avg ER by Reach %`, `Hashtag Avg Impressions per Post`, `Hashtag Avg CTR %`, `Hashtag Efficiency Score`, `Total Impressions hashtag`, `Total Posts (Hashtag)`, `Hashtag PageRank`, `Hashtag Betweenness`, `Hashtag Community`, `Hashtag Community Size`, `Community Hashtag Count`
+
+---
+
+## Page 5 — Timing Intelligence
+
+Purely **descriptive** page (when posts did well historically). The prescriptive ML — the counterfactual backtest recommender — lives on Page 6, where its 95% CI and sample-size caveats can be shown honestly. Keeping action (Page 5) separate from model-validation (Page 6).
+
+### Card measures (all use the same robust TOPN pattern)
+
+```DAX
+Best Day =
+VAR _dayER =
+    ADDCOLUMNS (
+        VALUES ( 'warehouse dim_date'[day_of_week] ),
+        "ER", [Avg ER by Reach %]
+    )
+RETURN
+    MAXX ( TOPN ( 1, _dayER, [ER], DESC ), 'warehouse dim_date'[day_of_week] )
+
+Best Hour =
+VAR _hourER =
+    ADDCOLUMNS (
+        VALUES ( 'warehouse fact_post_metrics'[published_hour] ),
+        "ER", [Avg ER by Reach %]
+    )
+RETURN
+    MAXX ( TOPN ( 1, _hourER, [ER], DESC ), 'warehouse fact_post_metrics'[published_hour] )
+
+-- FIXED the broken "Best Month" card (was referencing a renamed field)
+Best Month =
+VAR _monthER =
+    ADDCOLUMNS (
+        VALUES ( 'warehouse dim_date'[month_name] ),
+        "ER", [Avg ER by Reach %]
+    )
+RETURN
+    MAXX ( TOPN ( 1, _monthER, [ER], DESC ), 'warehouse dim_date'[month_name] )
+
+-- Highest ER across all 168 day×hour slots (matches the heatmap peak)
+Peak ER % =
+MAXX (
+    SUMMARIZE (
+        'warehouse fact_post_metrics',
+        'warehouse dim_date'[day_of_week],
+        'warehouse fact_post_metrics'[published_hour]
+    ),
+    [Avg ER by Reach %]
+)
+```
+
+### Calculated columns on dim_date
+
+```DAX
+-- Sort key for day_of_week. MUST derive from full_date (not from day_of_week via
+-- SWITCH) — a SWITCH on day_of_week creates a circular dependency when you then
+-- "Sort by column" day_of_week → day_num. WEEKDAY(date, 2) gives Mon=1 … Sun=7.
+day_num = WEEKDAY ( 'warehouse dim_date'[full_date], 2 )
+
+-- Readable axis labels for the Weekend vs Weekday chart (replaces True/False)
+Weekend Label =
+IF ( 'warehouse dim_date'[is_weekend], "Weekend", "Weekday" )
+```
+
+After creating `day_num`: select `day_of_week` column → Column tools → **Sort by column** → `day_num`. Every visual using `day_of_week` then orders Monday → Sunday.
+
+### Page 5 layout
+
+| Row | Content |
+|---|---|
+| 1 | Header (EY logo + "Timing Intelligence" + Report Subtitle) |
+| 2 | 4 cards: `Best Day` · `Best Hour` · `Peak ER %` · `Best Month` · Date slicer |
+| 3 | Best Time to Post heatmap — Day × Hour matrix (`[Avg ER by Reach %]`, rows `day_of_week`, columns `published_hour`) |
+| 4 | Engagement Rate by Day (column, `day_of_week`) · Engagement Rate by Hour (line, `published_hour`) · Weekend vs Weekday ER (bar, `Weekend Label`) |
+| 5 | Posts Published per Month (column, `[Total Posts]` over `full_date`) · Monthly ER Trend (line, `[Avg ER by Reach %]` over `full_date`) |
+
+### Folder for measures (`Page 5 - Timing`)
+
+- `Best Day`, `Best Hour`, `Best Month`, `Peak ER %`
+- (`day_num` and `Weekend Label` are columns on dim_date, not measures)
+
+### Decision log — no backtest cards here
+
+The counterfactual backtest (`ml_backtest_summary`) median lift is +1.1pp but its 95% CI (−2.8 to +3.0pp) crosses zero — not significant at n=94 holdout / 11 matched cohorts. Showing a lone "+1.1pp lift" card on this action-oriented page would overclaim. The full backtest treatment (lift + CI + sample size + selection-bias caveat) goes on Page 6.
+
+---
+
+## Page 6 — ML Insights
+
+The deep-dive page — showcases the full Phase 3a/3b methodology. Rebuilt from scratch (the old version had 5 broken pre-Phase-3a cards referencing deleted fields).
+
+### Model-quality card measures (computed directly from prediction tables — no JSON parsing)
+
+```DAX
+-- Average absolute error on the holdout, in pp (~2.67). Computed on the
+-- full split="holdout" set (1,588 rows), so it differs slightly from the
+-- ml_model_runs JSON which logged the engagement model's internal 94-post validation.
+Holdout MAE pp =
+AVERAGEX (
+    FILTER ( 'warehouse ml_engagement_predictions', 'warehouse ml_engagement_predictions'[split] = "holdout" ),
+    ABS ( 'warehouse ml_engagement_predictions'[prediction_error] )
+) * 100
+
+-- % of holdout posts whose actual ER falls inside the conformal 80% band (~80%, right on target)
+Conformal Coverage % =
+VAR _holdout =
+    FILTER ( 'warehouse ml_engagement_predictions', 'warehouse ml_engagement_predictions'[split] = "holdout" )
+VAR _total = COUNTROWS ( _holdout )
+VAR _covered =
+    COUNTROWS (
+        FILTER (
+            _holdout,
+            'warehouse ml_engagement_predictions'[actual_engagement_rate] >= 'warehouse ml_engagement_predictions'[predicted_lower]
+            && 'warehouse ml_engagement_predictions'[actual_engagement_rate] <= 'warehouse ml_engagement_predictions'[predicted_upper]
+        )
+    )
+RETURN
+    DIVIDE ( _covered, _total ) * 100
+
+-- Average conformal interval width on holdout, in pp (~8.5) — model uncertainty
+Avg Interval Width pp =
+AVERAGEX (
+    FILTER ( 'warehouse ml_engagement_predictions', 'warehouse ml_engagement_predictions'[split] = "holdout" ),
+    ( 'warehouse ml_engagement_predictions'[predicted_upper] - 'warehouse ml_engagement_predictions'[predicted_lower] )
+) * 100
+
+-- Counterfactual backtest lift + CI (from ml_backtest_summary, latest run by scored_at)
+Recommended Lift pp =
+VAR _latest = CALCULATE ( MAX ( 'warehouse ml_backtest_summary'[scored_at] ), ALL ( 'warehouse ml_backtest_summary' ) )
+RETURN
+    CALCULATE ( MAX ( 'warehouse ml_backtest_summary'[lift_pp_median] ), 'warehouse ml_backtest_summary'[scored_at] = _latest )
+
+Recommended Lift CI =
+VAR _latest = CALCULATE ( MAX ( 'warehouse ml_backtest_summary'[scored_at] ), ALL ( 'warehouse ml_backtest_summary' ) )
+VAR _lo = CALCULATE ( MAX ( 'warehouse ml_backtest_summary'[lift_pp_p025] ), 'warehouse ml_backtest_summary'[scored_at] = _latest )
+VAR _hi = CALCULATE ( MAX ( 'warehouse ml_backtest_summary'[lift_pp_p975] ), 'warehouse ml_backtest_summary'[scored_at] = _latest )
+RETURN
+    FORMAT ( _lo, "+0.0;-0.0" ) & " to " & FORMAT ( _hi, "+0.0;-0.0" ) & " pp"
+```
+
+Card labels: "Avg Error Margin (pp)", "Prediction Coverage", "Avg Interval Width (pp)", "Best-Time Lift (pp)", "Lift Range".
+
+### Calibration reliability diagram measures
+
+A line chart can't have both a Legend (method) AND multiple Y-measures — so split raw/isotonic into explicit measures and plot all 3 (raw, isotonic, diagonal) with no legend.
+
+```DAX
+Raw Freq =
+CALCULATE ( AVERAGE ( 'warehouse ml_calibration'[bin_empirical_freq] ), 'warehouse ml_calibration'[method] = "raw" )
+
+Isotonic Freq =
+CALCULATE ( AVERAGE ( 'warehouse ml_calibration'[bin_empirical_freq] ), 'warehouse ml_calibration'[method] = "isotonic" )
+
+-- The y=x perfect-calibration diagonal (returns the predicted value itself)
+Perfect Calibration =
+AVERAGE ( 'warehouse ml_calibration'[bin_mean_predicted] )
+```
+
+Visual: line chart. X-axis `bin_mean_predicted`. Y-axis: `Raw Freq`, `Isotonic Freq`, `Perfect Calibration` (3 lines, NO legend). Visual filters: `class_label = "HIGH"` + `bin_n >= 20` (the bin_n filter is REQUIRED — without it low-sample bins make the curve zigzag). Y-axis aggregation must be **Average**, not Sum. Isotonic line hugs the diagonal closer than raw → ECE 0.068 → 0.021.
+
+### SHAP feature importance
+
+The `shap_top_features` JSONB column parsed into a flat table via Power Query (new query `SHAP Features`):
+
+```m
+let
+    Source = PostgreSQL.Database("localhost:5433", "expressfm"),
+    tbl = Source{[Schema="warehouse",Item="ml_engagement_predictions"]}[Data],
+    #"Latest Only" = Table.SelectRows(tbl, each [model_version] = List.Max(tbl[model_version])),
+    #"Kept Cols" = Table.SelectColumns(#"Latest Only", {"post_id", "shap_top_features"}),
+    #"No Nulls" = Table.SelectRows(#"Kept Cols", each [shap_top_features] <> null),
+    #"Parse JSON" = Table.AddColumn(#"No Nulls", "json", each Json.Document([shap_top_features])),
+    #"Get Features" = Table.AddColumn(#"Parse JSON", "features", each [json][top_features]),
+    #"Expand List" = Table.ExpandListColumn(#"Get Features", "features"),
+    #"Expand Record" = Table.ExpandRecordColumn(#"Expand List", "features", {"name", "shap"}, {"feature_name", "shap_value"}),
+    #"Abs Shap" = Table.AddColumn(#"Expand Record", "abs_shap", each Number.Abs([shap_value]), type number),
+    #"Final" = Table.SelectColumns(#"Abs Shap", {"post_id", "feature_name", "shap_value", "abs_shap"})
+in
+    #"Final"
+```
+
+```DAX
+Avg Feature Importance =
+AVERAGE ( 'SHAP Features'[abs_shap] )
+```
+
+Visual: clustered bar chart. Y-axis `feature_name`, X-axis `[Avg Feature Importance]`. Top N filter = top 10 by importance, sorted descending. Title "What Drives Predictions (SHAP)". **Build it as a FRESH chart** — reusing the calibration visual inherits its locked 0-1 axis range (SHAP values are 0-0.03, so bars vanish) and stale titles.
+
+### Page 6 layout
+
+| Row | Content |
+|---|---|
+| 1 | Header |
+| 2 | 5 model-quality cards (Avg Error Margin · Prediction Coverage · Avg Interval Width · Best-Time Lift · Lift Range) |
+| 3 | Calibration Reliability Diagram · Actual vs Predicted ER scatter · Post Performance Distribution donut (or SHAP) |
+| 4 | Performance Labels by Program · 30-Day Impression Forecast (Prophet, Sum of predicted_impressions per program) · Anomaly flag table |
+
+**Actual vs Predicted scatter:** X `predicted_engagement_rate` (Avg), Y `actual_engagement_rate` (Avg), Values `post_id` (one dot per post — required or it collapses), Legend `platform`, visual filter `split = "holdout"`. Format both rate columns as Percentage. Reveals the conservative-bias finding (model under-predicts viral outliers → why the anomaly detector exists).
+
+**Edit interactions:** set the 5 summary cards to "None" from all clickable visuals so clicking a scatter dot doesn't recompute them to single-post values (coverage goes Blank on n=1).
+
+---
+
+## Page 7 — Monitoring Intelligence — REMOVED
+
+Dropped from the dashboard. Operational monitoring (drift, pipeline health, API/serving metrics, data-quality audit) belongs in the **purpose-built observability tools the project already runs** — Grafana + Prometheus (live API metrics), MLflow (model tracking + registry), Airflow UI + `pipeline_runs` (pipeline health), and the `notify_success` drift block. Power BI is the **analytical/editorial layer** (content performance + ML predictions for the editorial team); cramming PSI/KS drift scores into it duplicates Grafana and muddies the audience. Clean separation of concerns reads stronger in the defense than a half-baked monitoring page. Final dashboard = **6 pages**.
