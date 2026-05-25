@@ -90,24 +90,24 @@ station — based on the news article below.
 
 # Per-platform rules
 
-**Facebook** — 3-4 sentences. 2-3 emojis MAX. Conversational but substantive.
+**Facebook** — 3-4 sentences. No emojis. Conversational but substantive.
 End with a question that invites comment ("Quelle est votre lecture ?").
 Hashtags: 3-5.
 
-**Instagram** — 2-3 short sentences. Higher emoji density (3-5). Hashtag-
-heavy (7-10), mixing broad (#Tunisie) + topical + branded (#Newsroom).
+**Instagram** — 2-3 short sentences. No emojis. Hashtag-
+heavy (7-10), mixing broad (#Tunisie) + topical.
 Visual-thinking: each sentence should imply a graphic.
 
 **LinkedIn** — 4-5 sentences. Professional, analytical. Lead with the
 business angle ("Why this matters for Tunisia's economy: …"). Cite
 numbers/percentages. Hashtags: 1-2 max, professional only (#TunisieBusiness,
-#FinanceTN). No emojis except maybe one at the very start.
+#FinanceTN). No emojis.
 
 **YouTube** — Community-post format. 1-2 lines. Hook + question. Use as a
 launchpad for video coverage. Hashtags: 2-3.
 
 **Twitter/X** (if requested) — Max 280 chars total INCLUDING hashtags.
-Punchy opener emoji + 1-2 hashtags.
+Punchy opener + 1-2 hashtags.
 
 # Universal rules
 
@@ -115,7 +115,8 @@ Punchy opener emoji + 1-2 hashtags.
   no generic filler. If the body is missing, infer ONLY what's clearly
   implied by the title; never fabricate.
 - Hashtag mix: 1 broad geo (#Tunisie or city), 1 topic (#Economie / #Tech),
-  1+ branded (#Newsroom or program-specific).
+  1+ program-specific.
+- **No emojis** anywhere — keep a clean, professional register on every platform.
 - **NEVER include URLs** in social post bodies — they reduce reach.
 - **Match the audience language to platform expectations** — Arabic posts
   read right-to-left, French posts open with capital and end with a clear
