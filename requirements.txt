@@ -3,10 +3,10 @@
 # Bump deliberately, never with bare `>=`.
 
 # ── Database ──────────────────────────────────────────────────────────────────
-psycopg2-binary==2.9.11
+psycopg2-binary==2.9.12
 
 # ── Data / ML ─────────────────────────────────────────────────────────────────
-numpy==2.4.4
+numpy==2.4.6
 # pandas pinned below 3 because mlflow 3.12.0 still requires pandas<3
 # (the rest of the stack — numpy 2, lightgbm, prophet, scikit-learn —
 # works equally on 2.x and 3.x). Re-pin to 3.x once mlflow adds support.
@@ -52,7 +52,7 @@ torch>=2.10,<3
 # and crashes when loading cardiffnlp/twitter-xlm-roberta-base-sentiment.
 # 4.57.x is the last 4.x line; works cleanly with sentence-transformers 5.x.
 transformers>=4.46,<5
-sentence-transformers==5.5.0
+sentence-transformers==5.5.1
 # Required by XLM-R (and other XLM-class) tokenizers — canonical SentencePiece
 # loader, the slow-tokenizer path in transformers 4.x uses this directly.
 sentencepiece==0.2.1
