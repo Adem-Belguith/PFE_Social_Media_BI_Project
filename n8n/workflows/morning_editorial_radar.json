@@ -3,14 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "rule": {
-          "interval": [
-            {
-              "field": "cronExpression",
-              "expression": "30 6 * * *"
-            }
-          ]
-        }
+        "rule": { "interval": [ { "field": "cronExpression", "expression": "30 6 * * *" } ] }
       },
       "id": "schedule-daily-630",
       "name": "Schedule: daily 06:30",
@@ -19,11 +12,7 @@
       "position": [180, 320]
     },
     {
-      "parameters": {
-        "method": "GET",
-        "url": "http://api:8000/news",
-        "options": {}
-      },
+      "parameters": { "method": "GET", "url": "http://api:8000/news", "options": {} },
       "id": "http-news",
       "name": "GET /news",
       "type": "n8n-nodes-base.httpRequest",
@@ -32,10 +21,10 @@
     },
     {
       "parameters": {
-        "jsCode": "// /news returns { articles:[{title,summary,link,source}], total, sources }\nconst res = $input.first().json;\nconst articles = (res.articles || []).filter((a) => a.link && a.title);\nconst TOP_N = 3;\nreturn articles.slice(0, TOP_N).map((a) => ({\n  json: {\n    article_title: a.title,\n    article_source: a.source || '',\n    article_link: a.link,\n    article_summary: a.summary || '',\n  },\n}));"
+        "jsCode": "// Pick a single lead story (the first article with a usable link/title).\nconst res = $input.first().json;\nconst articles = (res.articles || []).filter((a) => a.link && a.title);\nconst a = articles[0] || {};\nreturn [{ json: { article_title: a.title || '', article_source: a.source || '', article_link: a.link || '', article_summary: a.summary || '' } }];"
       },
-      "id": "code-pick-stories",
-      "name": "Pick top stories",
+      "id": "code-pick-lead",
+      "name": "Pick lead story",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [620, 320]
@@ -61,7 +50,7 @@
         "url": "http://api:8000/generate-post",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { \"article_title\": $('Pick top stories').item.json.article_title, \"article_source\": $('Pick top stories').item.json.article_source, \"article_text\": ($json.body || $('Pick top stories').item.json.article_summary || $('Pick top stories').item.json.article_title), \"platforms\": [\"Facebook\", \"LinkedIn\", \"Instagram\"], \"languages\": [\"French\"], \"tone\": \"informative\" } }}",
+        "jsonBody": "={{ { \"article_title\": $('Pick lead story').item.json.article_title, \"article_source\": $('Pick lead story').item.json.article_source, \"article_text\": ($json.body || $('Pick lead story').item.json.article_summary || $('Pick lead story').item.json.article_title), \"platforms\": [\"Facebook\", \"Instagram\", \"LinkedIn\"], \"languages\": [\"French\", \"Arabic\", \"English\"], \"tone\": \"informative\" } }}",
         "options": {}
       },
       "id": "http-generate",
@@ -71,11 +60,11 @@
       "position": [1060, 320],
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 3000
+      "waitBetweenTries": 4000
     },
     {
       "parameters": {
-        "jsCode": "// Build a /score request from the first generated draft so the model can\n// predict how this AI-drafted post would perform. program/category/day/hour\n// use sane defaults - the editor can refine in the app. The draft text is\n// what the model actually scores (text_length, sentiment, embeddings).\nconst g = $input.first().json;\nconst src = $('Pick top stories').item.json;\nconst draft = (g.drafts && g.drafts[0]) || {};\nconst payload = {\n  title: src.article_title,\n  description: draft.body || g.long_form_title || '',\n  platform: draft.platform || 'LinkedIn',\n  program: g.program_suggestion || 'Market Watch',\n  category: 'News',\n  content_language: 'fr',\n  season: 'Spring',\n  day_of_week: 'Wednesday',\n  published_hour: 12,\n  impressions: 0,\n  video_views: 0,\n};\nreturn [{ json: { score_request: payload, draft, program_suggestion: g.program_suggestion || '', rationale: g.rationale || '', expected_traction: g.expected_traction || '', long_form_title: g.long_form_title || '' } }];"
+        "jsCode": "// Build a /score request from the lead story's primary (first) draft, and\n// carry the full generate-post response forward for the rich email.\nconst g = $input.first().json;\nconst src = $('Pick lead story').item.json;\nconst draft = (g.drafts && g.drafts[0]) || {};\nconst payload = {\n  title: src.article_title,\n  description: draft.body || g.long_form_title || '',\n  platform: draft.platform || 'Facebook',\n  program: g.program_suggestion || 'Market Watch',\n  category: 'News',\n  content_language: 'fr',\n  season: 'Spring',\n  day_of_week: 'Wednesday',\n  published_hour: 12,\n  impressions: 0,\n  video_views: 0,\n};\nreturn [{ json: { score_request: payload, generate: g } }];"
       },
       "id": "code-score-req",
       "name": "Build score request",
@@ -121,10 +110,10 @@
     },
     {
       "parameters": {
-        "jsCode": "// Aggregate the per-article pipeline back into one ranked digest. All four\n// upstream nodes produced N items in the same order, so index i lines up.\nconst stories = $('Pick top stories').all();\nconst meta = $('Build score request').all();\nconst scores = $('Score draft').all();\nconst recs = $('Recommend slot').all();\nconst pct = (v) => (v == null ? null : Math.round(v * 1000) / 10);\n\nconst cards = stories.map((s, i) => {\n  const src = s.json;\n  const m = (meta[i] && meta[i].json) || {};\n  const sc = (scores[i] && scores[i].json) || {};\n  const rc = (recs[i] && recs[i].json) || {};\n  const draft = m.draft || {};\n  const top = (rc.top_slots && rc.top_slots[0]) || {};\n  const shapPos = (sc.shap_top_features || []).filter((f) => f.direction === 'positive').slice(0, 2).map((f) => f.feature);\n  return {\n    title: m.long_form_title || (draft.headline && draft.headline.trim()) || src.article_title,\n    source: src.article_source,\n    link: src.article_link,\n    platform: draft.platform || (m.score_request && m.score_request.platform) || '',\n    program: m.program_suggestion || '',\n    body: draft.body || '',\n    hashtags: draft.hashtags || [],\n    er: pct(sc.predicted_engagement_rate),\n    er_lo: pct(sc.predicted_lower),\n    er_hi: pct(sc.predicted_upper),\n    best_day: top.day_of_week || '',\n    best_hour: top.published_hour != null ? String(top.published_hour).padStart(2, '0') + ':00' : '',\n    reasons: shapPos,\n    traction: m.expected_traction || '',\n  };\n});\n\n// rank by predicted ER (nulls last)\ncards.sort((a, b) => (b.er == null ? -1 : b.er) - (a.er == null ? -1 : a.er));\n\nconst today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });\nconst section = cards.map((c, i) => {\n  const tags = (c.hashtags || []).slice(0, 5).map((h) => (h.startsWith('#') ? h : '#' + h)).join(' ');\n  const reasonTxt = c.reasons.length ? ('Drivers: ' + c.reasons.join(', ')) : '';\n  return '<div style=\"border:1px solid #e5e5e5;border-radius:6px;padding:16px;margin:0 0 16px;\">' +\n    '<div style=\"font-size:12px;color:#747480;\">#' + (i + 1) + ' \\u00b7 ' + (c.source || '') + ' \\u00b7 ' + (c.platform || '') + (c.program ? (' \\u00b7 ' + c.program) : '') + '</div>' +\n    '<div style=\"font-size:15px;font-weight:bold;margin:6px 0;\">' + (c.title || '') + '</div>' +\n    '<div style=\"background:#FFF9CC;border-radius:4px;padding:8px 10px;font-size:13px;margin:8px 0;\">' +\n      '\\ud83d\\udcc8 Predicted ER <strong>' + (c.er == null ? '\\u2014' : c.er + '%') + '</strong>' +\n      (c.er_lo != null ? (' <span style=\"color:#747480;\">(' + c.er_lo + '\\u2013' + c.er_hi + '%)</span>') : '') +\n      ' \\u00b7 \\u23f0 best ' + (c.best_day || '\\u2014') + ' ' + (c.best_hour || '') +\n    '</div>' +\n    '<div style=\"font-size:13px;color:#2E2E38;white-space:pre-wrap;\">' + (c.body || '').slice(0, 400) + '</div>' +\n    (tags ? '<div style=\"font-size:12px;color:#0a66c2;margin-top:6px;\">' + tags + '</div>' : '') +\n    (reasonTxt ? '<div style=\"font-size:11px;color:#747480;margin-top:6px;\">' + reasonTxt + '</div>' : '') +\n    '</div>';\n}).join('');\n\nconst subject = '\\ud83d\\udce1 Morning Editorial Radar \\u2014 today\\u2019s ' + cards.length + ' opportunities (' + today + ')';\nconst html =\n  '<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:640px;margin:0 auto;color:#2E2E38;border:1px solid #e5e5e5;\">' +\n  '<div style=\"background:#2E2E38;padding:22px;text-align:center;\">' +\n  '<div style=\"color:#ffffff;font-size:40px;font-weight:800;letter-spacing:1px;line-height:1;\">EI</div>' +\n  '<div style=\"width:46px;height:4px;background:#FFE600;margin:10px auto 0;\"></div>' +\n  '<div style=\"color:#cfcfd6;font-size:13px;margin-top:12px;letter-spacing:0.5px;\">Morning Editorial Radar \\u00b7 ' + today + '</div>' +\n  '</div>' +\n  '<div style=\"padding:24px;background:#ffffff;\">' +\n  '<p style=\"font-size:13px;color:#747480;margin:0 0 16px;\">Ranked by predicted engagement. Each card is a ready-to-edit draft generated from today\\u2019s news, scored by the model, with the best time to post.</p>' +\n  section +\n  '<p style=\"color:#747480;font-size:12px;margin-top:8px;\">\\ud83e\\udd16 Drafts by Gemini \\u00b7 predictions by the @production engagement model \\u00b7 automated by n8n</p>' +\n  '</div></div>';\nreturn [{ json: { subject, html } }];"
+        "jsCode": "// Build ONE rich email for the lead story: all platform x language drafts +\n// the long-form article + prediction + best slot. Also emit the approval payload.\nconst gen = $('Build score request').item.json.generate || {};\nconst sc = $('Score draft').item.json || {};\nconst rc = $('Recommend slot').item.json || {};\nconst src = $('Pick lead story').item.json || {};\nconst pct = (v) => (v == null ? null : Math.round(v * 1000) / 10);\nconst esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst er = pct(sc.predicted_engagement_rate);\nconst erLo = pct(sc.predicted_lower);\nconst erHi = pct(sc.predicted_upper);\nconst top = (rc.top_slots && rc.top_slots[0]) || {};\nconst bestDay = top.day_of_week || '';\nconst bestHour = top.published_hour != null ? (String(top.published_hour).padStart(2, '0') + ':00') : '';\nconst title = gen.long_form_title || src.article_title || 'Lead story';\nconst drafts = gen.drafts || [];\nconst today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });\n\nconst draftBlocks = drafts.map(function (d) {\n  const tags = (d.hashtags || []).map(function (h) { return String(h).charAt(0) === '#' ? h : ('#' + h); }).join(' ');\n  return \"<div style='border:1px solid #e5e5e5;border-radius:6px;padding:14px;margin:0 0 12px;'>\"\n    + \"<div style='font-size:11px;font-weight:bold;color:#2E2E38;text-transform:uppercase;letter-spacing:0.5px;'>\" + esc(d.platform) + \" \\u00b7 \" + esc(d.language) + \"</div>\"\n    + (d.headline ? (\"<div style='font-size:14px;font-weight:bold;margin:6px 0;'>\" + esc(d.headline) + \"</div>\") : \"\")\n    + \"<div style='font-size:13px;white-space:pre-wrap;color:#2E2E38;margin-top:4px;'>\" + esc(d.body) + \"</div>\"\n    + (tags ? (\"<div style='font-size:12px;color:#0a66c2;margin-top:6px;'>\" + esc(tags) + \"</div>\") : \"\")\n    + (d.why_this_works ? (\"<div style='font-size:11px;color:#747480;margin-top:6px;'>\\ud83d\\udca1 \" + esc(d.why_this_works) + \"</div>\") : \"\")\n    + \"</div>\";\n}).join(\"\");\n\nconst longForm = gen.long_form_article ? String(gen.long_form_article).replace(/^#+\\s*/gm, '').replace(/\\*\\*/g, '') : '';\nconst longFormBlock = longForm\n  ? (\"<h2 style='font-size:15px;margin:24px 0 8px;border-bottom:2px solid #FFE600;padding-bottom:6px;'>\\ud83d\\udcf0 Long-form article</h2>\"\n     + \"<div style='font-size:13px;line-height:1.6;white-space:pre-wrap;color:#2E2E38;'>\" + esc(longForm) + \"</div>\")\n  : \"\";\n\nconst subject = \"\\ud83d\\udce1 Morning Editorial Radar \\u2014 \" + esc(title) + \" (\" + today + \")\";\nconst html =\n  \"<div style='font-family:Arial,Helvetica,sans-serif;max-width:640px;margin:0 auto;color:#2E2E38;border:1px solid #e5e5e5;'>\"\n  + \"<div style='background:#2E2E38;padding:26px 22px;text-align:center;'>\"\n  + \"<div style='color:#ffffff;font-size:40px;font-weight:800;letter-spacing:1px;line-height:1;'>EI</div>\"\n  + \"<div style='width:46px;height:4px;background:#FFE600;margin:10px auto 0;'></div>\"\n  + \"<div style='color:#cfcfd6;font-size:13px;margin-top:12px;letter-spacing:0.5px;'>Morning Editorial Radar \\u00b7 \" + today + \"</div>\"\n  + \"</div>\"\n  + \"<div style='padding:24px;background:#ffffff;'>\"\n  + \"<div style='font-size:12px;color:#747480;'>\" + esc(src.article_source) + (gen.program_suggestion ? (\" \\u00b7 \" + esc(gen.program_suggestion)) : \"\") + (gen.expected_traction ? (\" \\u00b7 expected \" + esc(gen.expected_traction) + \" traction\") : \"\") + \"</div>\"\n  + \"<div style='font-size:19px;font-weight:bold;margin:6px 0 10px;'>\" + esc(title) + \"</div>\"\n  + \"<div style='background:#FFF9CC;border-radius:4px;padding:10px 12px;font-size:13px;margin:8px 0 4px;'>\\ud83d\\udcc8 Predicted ER <strong>\" + (er == null ? '\\u2014' : er + '%') + \"</strong>\" + (erLo != null ? (\" <span style='color:#747480;'>(\" + erLo + \"\\u2013\" + erHi + \"%)</span>\") : \"\") + \" \\u00b7 \\u23f0 best \" + esc(bestDay) + \" \" + esc(bestHour) + \"</div>\"\n  + (gen.rationale ? (\"<div style='font-size:12px;color:#747480;margin:6px 0 4px;'>\" + esc(gen.rationale) + \"</div>\") : \"\")\n  + \"<h2 style='font-size:15px;margin:22px 0 10px;border-bottom:2px solid #FFE600;padding-bottom:6px;'>\\u270d\\ufe0f \" + drafts.length + \" ready-to-edit drafts \\u00b7 all platforms \\u00d7 FR/AR/EN</h2>\"\n  + draftBlocks\n  + longFormBlock\n  + \"<p style='color:#747480;font-size:12px;margin-top:18px;'>\\ud83e\\udd16 Draft by Gemini \\u00b7 prediction by the @production engagement model \\u00b7 automated by n8n</p>\"\n  + \"</div></div>\";\n\nconst primary = drafts[0] || {};\nconst approval = {\n  draft_id: 'radar-' + Date.now(),\n  platform: primary.platform || 'Facebook',\n  program: gen.program_suggestion || '',\n  headline: title,\n  body: primary.body || '',\n  target_day: bestDay || 'Wednesday',\n  target_hour: top.published_hour != null ? top.published_hour : 12,\n  predicted_er: er,\n};\nreturn [{ json: { subject, html, approval } }];"
       },
-      "id": "code-build-digest",
-      "name": "Build digest",
+      "id": "code-build-email",
+      "name": "Build rich email",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [1940, 320]
@@ -142,23 +131,8 @@
       "name": "Email: send radar",
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
-      "position": [2160, 320],
-      "credentials": {
-        "smtp": {
-          "id": "newsroom-smtp",
-          "name": "Newsroom Gmail SMTP"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "// Re-rank the per-article results and emit ONLY the #1 draft, shaped for the\n// content-approval webhook. Runs once over all items (Code node default).\nconst stories=$('Pick top stories').all();const meta=$('Build score request').all();const scores=$('Score draft').all();const recs=$('Recommend slot').all();const cards=stories.map((s,i)=>{const m=(meta[i]&&meta[i].json)||{};const sc=(scores[i]&&scores[i].json)||{};const rc=(recs[i]&&recs[i].json)||{};const draft=m.draft||{};const top=(rc.top_slots&&rc.top_slots[0])||{};return{platform:draft.platform||'LinkedIn',program:m.program_suggestion||'',headline:m.long_form_title||(draft.headline&&draft.headline.trim())||s.json.article_title||'',body:draft.body||'',target_day:top.day_of_week||'Wednesday',target_hour:top.published_hour!=null?top.published_hour:12,predicted_er:sc.predicted_engagement_rate!=null?Math.round(sc.predicted_engagement_rate*1000)/10:null};});cards.sort((a,b)=>(b.predicted_er==null?-1:b.predicted_er)-(a.predicted_er==null?-1:a.predicted_er));const t=cards[0]||{};return [{json:{draft_id:'radar-'+Date.now(),platform:t.platform,program:t.program,headline:t.headline,body:t.body,target_day:t.target_day,target_hour:t.target_hour,predicted_er:t.predicted_er}}];"
-      },
-      "id": "code-pick-top-approval",
-      "name": "Pick top for approval",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [2160, 520]
+      "position": [2160, 240],
+      "credentials": { "smtp": { "id": "newsroom-smtp", "name": "Newsroom Gmail SMTP" } }
     },
     {
       "parameters": {
@@ -166,56 +140,31 @@
         "url": "http://localhost:5678/webhook/content-approval",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ $json }}",
+        "jsonBody": "={{ $json.approval }}",
         "options": {}
       },
       "id": "http-send-approval",
-      "name": "Send top draft for approval",
+      "name": "Send lead draft for approval",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [2380, 520]
+      "position": [2160, 400]
     }
   ],
   "connections": {
-    "Schedule: daily 06:30": {
-      "main": [[{ "node": "GET /news", "type": "main", "index": 0 }]]
-    },
-    "GET /news": {
-      "main": [[{ "node": "Pick top stories", "type": "main", "index": 0 }]]
-    },
-    "Pick top stories": {
-      "main": [[{ "node": "Scrape body", "type": "main", "index": 0 }]]
-    },
-    "Scrape body": {
-      "main": [[{ "node": "Generate drafts", "type": "main", "index": 0 }]]
-    },
-    "Generate drafts": {
-      "main": [[{ "node": "Build score request", "type": "main", "index": 0 }]]
-    },
-    "Build score request": {
-      "main": [[{ "node": "Score draft", "type": "main", "index": 0 }]]
-    },
-    "Score draft": {
-      "main": [[{ "node": "Recommend slot", "type": "main", "index": 0 }]]
-    },
-    "Recommend slot": {
-      "main": [[{ "node": "Build digest", "type": "main", "index": 0 }, { "node": "Pick top for approval", "type": "main", "index": 0 }]]
-    },
-    "Pick top for approval": {
-      "main": [[{ "node": "Send top draft for approval", "type": "main", "index": 0 }]]
-    },
-    "Build digest": {
-      "main": [[{ "node": "Email: send radar", "type": "main", "index": 0 }]]
-    }
+    "Schedule: daily 06:30": { "main": [[{ "node": "GET /news", "type": "main", "index": 0 }]] },
+    "GET /news": { "main": [[{ "node": "Pick lead story", "type": "main", "index": 0 }]] },
+    "Pick lead story": { "main": [[{ "node": "Scrape body", "type": "main", "index": 0 }]] },
+    "Scrape body": { "main": [[{ "node": "Generate drafts", "type": "main", "index": 0 }]] },
+    "Generate drafts": { "main": [[{ "node": "Build score request", "type": "main", "index": 0 }]] },
+    "Build score request": { "main": [[{ "node": "Score draft", "type": "main", "index": 0 }]] },
+    "Score draft": { "main": [[{ "node": "Recommend slot", "type": "main", "index": 0 }]] },
+    "Recommend slot": { "main": [[{ "node": "Build rich email", "type": "main", "index": 0 }]] },
+    "Build rich email": { "main": [[{ "node": "Email: send radar", "type": "main", "index": 0 }, { "node": "Send lead draft for approval", "type": "main", "index": 0 }]] }
   },
   "active": false,
-  "settings": {
-    "executionOrder": "v1"
-  },
-  "versionId": "1",
-  "meta": {
-    "templateCredsSetupCompleted": false
-  },
+  "settings": { "executionOrder": "v1" },
+  "versionId": "2",
+  "meta": { "templateCredsSetupCompleted": false },
   "tags": [
     { "name": "newsroom", "createdAt": "2026-05-25T00:00:00.000Z" },
     { "name": "editorial", "createdAt": "2026-05-25T00:00:00.000Z" },
