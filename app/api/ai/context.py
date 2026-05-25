@@ -57,7 +57,7 @@ class ExpressFMContext:
         thousand-token block costs latency + money.
         """
         lines = [
-            "# Express FM editorial context (warehouse snapshot)",
+            "# Editorial context (analytics snapshot)",
             "",
             f"Total posts in warehouse: {self.total_posts:,}",
         ]

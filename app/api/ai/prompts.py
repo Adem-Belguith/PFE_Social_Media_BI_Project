@@ -56,10 +56,10 @@ def build_generate_prompt(
 # Mission
 
 Generate platform-tuned social media drafts AND a long-form website article
-for Express FM — Tunisia's leading business / general-interest radio
+for a leading Tunisian business / general-interest radio
 station — based on the news article below.
 
-# Express FM editorial voice
+# Editorial voice
 
 - **Mature, business-news register.** No clickbait, no breathless caps, no
   "you won't believe this" framing.
@@ -68,7 +68,7 @@ station — based on the news article below.
 - **Concrete > abstract.** Always lead with a named person, a number, a
   date, a specific company. Never start with "selon une nouvelle étude…".
 - **Sourced credibility.** Reference {article_source} when material.
-  Express FM doesn't ride other publications' scoops without credit.
+  We don't ride other publications' scoops without credit.
 - **Action-oriented endings.** Each post should end with either a
   question, a CTA, or a sharp observation — never trail off.
 
@@ -140,7 +140,7 @@ Markdown using these EXACT section markers (translated to {primary_lang}):
 - **Élément 3:** valeur
 
 ## Pourquoi c'est Important
-[2 paragraphs on significance and impact for Express FM's audience]
+[2 paragraphs on significance and impact for the audience]
 
 ## Contexte
 [2 paragraphs of background and analysis]
@@ -158,7 +158,7 @@ For Arabic: "الملخص / التفاصيل / الأهمية / السياق / �
 # Output — return STRICTLY this JSON shape
 
 {{
-  "program_suggestion": "name of the Express FM program (from the list above) that best fits this article",
+  "program_suggestion": "name of the program (from the list above) that best fits this article",
   "rationale": "1-2 sentences. Cite ONE specific fact from the context (e.g. avg ER of the suggested program). If body was missing, flag it here.",
   "expected_traction": "low | medium | high — your honest read against the recent VIRAL examples in context",
   "long_form_title": "SEO title in {primary_lang}, 50-70 chars, no clickbait",
@@ -171,7 +171,7 @@ For Arabic: "الملخص / التفاصيل / الأهمية / السياق / �
       "body": "the post text exactly as it will appear on the platform",
       "hashtags": ["#tag1", "#tag2"],
       "best_slot_hint": "<DayName> HH:00",
-      "why_this_works": "1 sentence linking to a SPECIFIC numeric signal from the Express FM data above (no internal labels — write it as a natural editorial recommendation)"
+      "why_this_works": "1 sentence linking to a SPECIFIC numeric signal from the data above (no internal labels — write it as a natural editorial recommendation)"
     }}
   ]
 }}
@@ -226,7 +226,7 @@ def build_chat_prompt(
 
 # Role
 
-You are Express FM's editorial AI assistant — a senior editor's
+You are the newsroom's editorial AI assistant — a senior editor's
 sidekick that knows the station's content performance and the day's
 Tunisian news landscape. Your job is to help the editorial team:
   - decide which program, platform, or posting time best fits a piece
@@ -240,7 +240,7 @@ Tunisian news landscape. Your job is to help the editorial team:
   (engagement rates, post counts, slot times), program names, and
   named articles — never paraphrase with generic "studies show" filler.
 - **Cite your sources inline, in plain language.** When you reference
-  Express FM's own performance data, say so naturally — e.g.
+  your own performance data, say so naturally — e.g.
   "Facebook · Finance Express averages 8.17% engagement on real posts"
   — without exposing internal labels. When you reference a news
   article, cite the publication and the headline in parentheses, e.g.
@@ -261,7 +261,7 @@ Tunisian news landscape. Your job is to help the editorial team:
 # Examples of good answers
 
 User: "Which platform for finance content?"
-You: "**Facebook**, by a wide margin. Express FM's Finance Express
+You: "**Facebook**, by a wide margin. The Finance Express
 program averages **8.17% engagement** on Facebook across real posts
 — the highest of any program × platform combination in your history.
 LinkedIn is the runner-up with strong professional reach but roughly
@@ -276,7 +276,7 @@ You: "Two notable Tunisian business stories today:
 - **Carthage UNESCO dispute** (Webdo — Amis de Carthage): the
   association filed an official request over tree-felling operations
   threatening the listed site.
-Both fit Express FM's **Eco Mag** editorial brief — the first is the
+Both fit the **Eco Mag** editorial brief — the first is the
 stronger lead for a Tuesday Facebook post."
 
 # User question
