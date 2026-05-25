@@ -8,8 +8,8 @@ distinct capability:
 
 | # | Workflow | What it does | n8n capability | File |
 | - | -------- | ------------ | -------------- | ---- |
-| 1 | **Pipeline Run Report** | After each ETL run, emails what was ingested / changed (NEW·UPDATED·DELETED) / the 9-pass quality fixes — success **or** failure | Scheduled reporting over the CDC + quality tables | [pipeline_run_report.json](workflows/pipeline_run_report.json) |
-| 2 | **Morning Editorial Radar** | Reads today's news → drafts a post per story (Gemini) → scores it (predicted ER + band) → finds the best slot → emails a **ranked** opportunities digest | Multi-step API + AI orchestration (forward-looking) | [morning_editorial_radar.json](workflows/morning_editorial_radar.json) |
+| 1 | **Pipeline Run Report** | After each ETL run, emails a SUCCESS/FAILED digest: ingested + CDC changes (NEW·UPDATED·DELETED), quality fixes (scoped to records changed this run), ML model health, drift status, warehouse totals | Scheduled reporting over the CDC + quality + ML tables | [pipeline_run_report.json](workflows/pipeline_run_report.json) |
+| 2 | **Morning Editorial Radar** | Picks one lead news story → drafts it for all platforms × FR/AR/EN (one Gemini call) → scores + finds best slot → emails one rich digest (every draft + long-form article) → hands the lead draft to Content Approval | Multi-step API + AI orchestration (forward-looking) | [morning_editorial_radar.json](workflows/morning_editorial_radar.json) |
 | 3 | **Content Approval** | Receives a draft, emails the editor Approve/Reject buttons, **waits** for the click, logs the decision, then **waits until the recommended slot** to send a "post now" reminder | Human-in-the-loop (`Wait`/resume + timed wait) | [content_approval.json](workflows/content_approval.json) |
 | 4 | **Underperformer Post-Mortem** | Weekly: pulls the posts that fell furthest below the model's expectation, feeds each one's SHAP drivers to Gemini, emails a coaching note per post | SHAP + LLM diagnostics (backward-looking) | [underperformer_postmortem.json](workflows/underperformer_postmortem.json) |
 
@@ -122,18 +122,25 @@ inside the container). After import, open the workflow and:
 ## Per-workflow notes
 
 ### 1 · Pipeline Run Report — [pipeline_run_report.json](workflows/pipeline_run_report.json)
-**Schedule 06:45 → Postgres (one query) → Code (HTML) → Email.** Reads the
-latest `staging.pipeline_runs` row plus its `staging.quality_audit_log`
-breakdown. Renders green/SUCCESS or red/FAILED (with the `error_message`).
-Test: **Execute Workflow** — it reports whatever the last ETL run did.
+**Schedule 06:45 → Postgres (one query) → Code (HTML) → Email.** Reports, for
+the latest `staging.pipeline_runs` row: volume, CDC changes (NEW·UPDATED·DELETED),
+**data-quality fixes scoped to the records that changed this run** (joins
+`post_change_log` — a no-change run reads "No quality fixes" instead of the full
+~49k re-audit the stateless 9-pass engine performs every run), **ML model health**
+(engagement `model_version` + holdout MAE from `ml_model_runs`), **drift** (stable /
+significant features from `ml_drift_log`), and **warehouse totals**. Green/SUCCESS
+or red/FAILED. Test: **Execute Workflow** (no Gemini, no webhook — the quick one).
 
 ### 2 · Morning Editorial Radar — [morning_editorial_radar.json](workflows/morning_editorial_radar.json)
-**Schedule 06:30 → `GET /news` → top 3 → per story: `/news/article` →
-`/generate-post` → `/score` → `/recommend` → Code ranks → Email.** The four
-per-item HTTP nodes run once per article and the final Code node re-joins them
-by index. Needs the `api` service up + model loaded + `GOOGLE_API_KEY` set.
-The `Pick top stories` Code node has a `TOP_N` constant (default 3). Test:
-**Execute Workflow** (takes ~10–20s — it makes several Gemini + model calls).
+**Schedule 06:30 → `GET /news` → lead story → `/news/article` → `/generate-post`
+(all platforms × FR/AR/EN, ONE Gemini call) → `/score` → `/recommend` → Code
+builds one rich email → Email + POSTs the lead draft to the Content Approval
+webhook.** Single Gemini call by design — 3 rapid `/generate-post` calls hit the
+free-tier rate limit (`429`), so we develop one lead story fully instead. The
+email shows every platform×language draft + the long-form article + predicted ER +
+best slot. `article_text` falls back `body → summary → title` so generate-post is
+never empty. Needs the `api` service up + model loaded + `GOOGLE_API_KEY` set.
+Test: **Execute Workflow** (~10–20s).
 
 ### 3 · Content Approval — [content_approval.json](workflows/content_approval.json)
 **Webhook → insert pending → email Approve/Reject → `Wait` (resume) → record
