@@ -394,6 +394,17 @@ def generate_post_endpoint(req: GeneratePostRequest) -> GeneratePostResponse:
         log.exception("[generate-post] Gemini call failed")
         raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
 
+    # Gemini sometimes returns a 200 with an empty/parsed-but-contentless body
+    # (typically when rate-limited on the free tier). Treat "no drafts" as an
+    # upstream failure so callers (and n8n's retry-on-fail) can retry, instead
+    # of silently emitting a blank card.
+    if not raw.get("drafts"):
+        metrics.record_gemini_call("generate_post", "malformed")
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini returned no drafts (likely rate-limited — retry shortly).",
+        )
+
     return GeneratePostResponse(
         program_suggestion=raw.get("program_suggestion", ""),
         rationale=raw.get("rationale", ""),
