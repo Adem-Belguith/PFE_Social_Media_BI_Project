@@ -70,7 +70,7 @@ export default function ChatPage() {
           Editorial assistant
         </h1>
         <p className="mt-1 text-muted-foreground">
-          Ask anything about Express FM&rsquo;s programs, posting slots,
+          Ask anything about your programs, posting slots,
           and engagement performance &mdash; or about the latest Tunisian
           news. Every answer is grounded in real data and cites the
           specific numbers and articles it used.
@@ -166,7 +166,7 @@ export default function ChatPage() {
               <div className="flex items-start gap-2">
                 <div className="w-1 h-4 bg-ey-yellow mt-0.5" />
                 <div>
-                  <div className="font-medium text-ey-black">Express FM analytics</div>
+                  <div className="font-medium text-ey-black">Newsroom analytics</div>
                   <div className="text-xs text-muted-foreground">
                     Programs, platforms, best posting slots, recent
                     top-performing posts

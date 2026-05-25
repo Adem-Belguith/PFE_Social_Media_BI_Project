@@ -100,7 +100,7 @@ export default function LoginPage() {
         <CardHeader>
           <CardTitle className="text-2xl">Sign in</CardTitle>
           <CardDescription>
-            Access Express FM&rsquo;s editorial intelligence platform.
+            Access your editorial intelligence platform.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -114,7 +114,7 @@ export default function LoginPage() {
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@expressfm.tn"
+                placeholder="you@example.com"
               />
             </div>
             <div className="space-y-1.5">

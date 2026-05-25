@@ -126,7 +126,7 @@ function VerifyInner() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@expressfm.tn"
+                placeholder="you@example.com"
               />
             </div>
             <div className="space-y-1.5">

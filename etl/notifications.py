@@ -5,9 +5,10 @@ Right now the only consumer is the Airflow `on_failure_callback`s in
 [dags/express_fm_etl_dag.py](../dags/express_fm_etl_dag.py) and
 [dags/express_fm_bakeoff_dag.py](../dags/express_fm_bakeoff_dag.py) —
 both POST a failure event to the n8n webhook configured by
-N8N_WEBHOOK_URL_FAILURE. The starter workflow at
-`n8n/workflows/airflow_failure_alert.json` writes the event to
-`staging.pipeline_alerts`.
+N8N_WEBHOOK_URL_FAILURE. Whatever listens on that URL persists the event
+(historically an n8n workflow writing to `staging.pipeline_alerts`; that
+starter workflow has since been retired — if no sink is configured the POST
+simply no-ops, see below).
 
 Design notes
 ------------

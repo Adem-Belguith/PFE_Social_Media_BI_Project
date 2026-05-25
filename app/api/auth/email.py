@@ -111,7 +111,7 @@ def _send(to: str, subject: str, html_body: str, text_body: str) -> bool:
     port = int(os.environ.get("SMTP_PORT", "587"))
     user = os.environ["SMTP_USER"]
     password = os.environ["SMTP_PASSWORD"]
-    from_name = os.environ.get("SMTP_FROM_NAME", "Express FM × EY")
+    from_name = os.environ.get("SMTP_FROM_NAME", "EY")
     from_email = os.environ.get("SMTP_FROM_EMAIL", user)
 
     msg = EmailMessage()
@@ -154,14 +154,14 @@ def send_verification_code(*, to_email: str, code: str) -> bool:
     """Send the 6-digit verification code to a newly-signed-up user."""
     html = _render(_load_template("verification.html"), code=code, email=to_email)
     text = (
-        f"Your Express FM verification code is: {code}\n\n"
+        f"Your verification code is: {code}\n\n"
         f"Enter this code on the verification page to activate your account.\n"
         f"The code expires in 30 minutes.\n\n"
         f"If you didn't request this, please ignore this email."
     )
     return _send(
         to=to_email,
-        subject=f"Your Express FM verification code: {code}",
+        subject=f"Your verification code: {code}",
         html_body=html,
         text_body=text,
     )
@@ -177,14 +177,14 @@ def send_admin_new_signup(*, admin_email: str, user_email: str) -> bool:
         admin_link=admin_link,
     )
     text = (
-        f"A new user has requested access to the Express FM platform:\n\n"
+        f"A new user has requested access to the platform:\n\n"
         f"  {user_email}\n\n"
         f"They have verified their email and are now awaiting your approval.\n"
         f"Review the request and approve or reject at:\n  {admin_link}\n"
     )
     return _send(
         to=admin_email,
-        subject=f"[Express FM] New access request from {user_email}",
+        subject=f"New access request from {user_email}",
         html_body=html,
         text_body=text,
     )
@@ -206,7 +206,7 @@ def send_password_reset_email(*, to_email: str, reset_token: str) -> bool:
             log.warning("[email] reset_link NOT found in rendered HTML - template rendering may have failed")
 
         text = (
-            f"Reset your Express FM password\n\n"
+            f"Reset your password\n\n"
             f"You requested a password reset. Click or copy this link:\n"
             f"{reset_link}\n\n"
             f"This link expires in 1 hour.\n\n"
@@ -218,7 +218,7 @@ def send_password_reset_email(*, to_email: str, reset_token: str) -> bool:
         log.debug(f"[email] sending password reset email to {to_email}")
         result = _send(
             to=to_email,
-            subject="Reset your Express FM password",
+            subject="Reset your password",
             html_body=html,
             text_body=text,
         )

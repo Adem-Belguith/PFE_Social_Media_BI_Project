@@ -31,9 +31,11 @@ x-airflow-common: &airflow-common
     MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
     MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-express-fm-ml}
     # n8n webhook for DAG failure alerts. Unset/blank → callback skips the
-    # POST silently (so the stack works without n8n running). The starter
-    # workflow at n8n/workflows/airflow_failure_alert.json registers the
-    # `/webhook/airflow-failure` path.
+    # POST silently (so the stack works without n8n running). The original
+    # failure-alert workflow that registered `/webhook/airflow-failure` has
+    # been retired; failure visibility now comes from the Pipeline Run Report
+    # workflow (it reports FAILED runs too). Point this at a new listener to
+    # restore instant pings.
     N8N_WEBHOOK_URL_FAILURE: ${N8N_WEBHOOK_URL_FAILURE:-http://n8n:5678/webhook/airflow-failure}
   volumes:
     - ./dags:/opt/airflow/dags          # DAG files
@@ -384,6 +386,13 @@ services:
       WEBHOOK_URL: ${N8N_WEBHOOK_PUBLIC_URL:-http://localhost:5678/}
       GENERIC_TIMEZONE: Africa/Tunis
       TZ: Africa/Tunis
+      # Persist executions WHILE they're still running. Required for the Wait
+      # node: a workflow paused at Wait (e.g. Content Approval waiting for the
+      # editor's Approve click) is "in progress", and without this n8n's
+      # default (false) never writes it to the DB — so the resume URL 404s with
+      # "execution does not exist". true = the paused execution is saved and the
+      # email's Approve/Reject link can resume it.
+      EXECUTIONS_DATA_SAVE_ON_PROGRESS: "true"
       # Skip the diagnostics ping + new-version banner (clean demo screen).
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_VERSION_NOTIFICATIONS_ENABLED: "false"

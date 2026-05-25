@@ -43,7 +43,7 @@ function ShellInner({ children }: { children: ReactNode }) {
         {isPublic ? children : <Gate>{children}</Gate>}
       </main>
       <footer className="border-t mt-12 py-6 text-center text-xs text-muted-foreground">
-        Express FM &times; EY &middot; {new Date().getFullYear()}
+        EY &middot; {new Date().getFullYear()}
       </footer>
     </>
   );
@@ -90,7 +90,7 @@ function Gate({ children }: { children: ReactNode }) {
         </h2>
         <p className="text-sm text-muted-foreground">
           Your access request was not approved. Please contact your
-          Express FM administrator if you believe this is an error.
+          administrator if you believe this is an error.
         </p>
       </div>
     );
@@ -106,7 +106,7 @@ function TopNav() {
       <div className="container flex h-20 items-center justify-between">
         <Link
           href="/"
-          aria-label="Express FM home"
+          aria-label="Home"
           className="flex items-center hover:opacity-90 transition-opacity"
         >
           <Image

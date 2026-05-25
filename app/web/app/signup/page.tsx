@@ -110,7 +110,7 @@ export default function SignupPage() {
             <p className="text-sm text-muted-foreground">
               You won&rsquo;t be able to sign in until your request is
               approved. Approval is usually fast &mdash; check back later
-              or contact your Express FM administrator.
+              or contact your administrator.
             </p>
             <Link href="/login" className="inline-block mt-4">
               <Button variant="outline">Back to sign in</Button>
@@ -153,7 +153,7 @@ export default function SignupPage() {
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@expressfm.tn"
+                placeholder="you@example.com"
               />
             </div>
             <div className="space-y-1.5">

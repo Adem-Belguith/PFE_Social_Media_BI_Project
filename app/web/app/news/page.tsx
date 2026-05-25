@@ -51,7 +51,7 @@ export default function NewsPage() {
         <p className="mt-1 text-muted-foreground">
           Latest Tunisian business + general-interest news. Click any article
           to open the AI content studio and generate platform-tuned drafts
-          for Express FM.
+          for the newsroom.
         </p>
       </div>
 

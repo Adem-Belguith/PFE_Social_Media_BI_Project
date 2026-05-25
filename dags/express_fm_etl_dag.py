@@ -336,10 +336,10 @@ def _notify_failure(context):
     on raise. The previous successful run's data remains intact.
 
     Also fires-and-forgets an HTTP POST to the n8n webhook configured via
-    N8N_WEBHOOK_URL_FAILURE. The starter workflow at
-    n8n/workflows/airflow_failure_alert.json receives it and writes a row
-    to staging.pipeline_alerts. Any failure in the webhook itself is
-    swallowed — a callback that raises would loop forever in Airflow.
+    N8N_WEBHOOK_URL_FAILURE. Whatever listens on that URL persists the event
+    (the original failure-alert workflow → staging.pipeline_alerts has been
+    retired; with no sink the POST no-ops). Any failure in the webhook itself
+    is swallowed — a callback that raises would loop forever in Airflow.
     """
     task_id  = context["task_instance"].task_id
     run_id   = context["run_id"]

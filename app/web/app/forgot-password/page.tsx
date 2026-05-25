@@ -126,7 +126,7 @@ export default function ForgotPasswordPage() {
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@expressfm.tn"
+                placeholder="you@example.com"
                 disabled={loading}
               />
             </div>

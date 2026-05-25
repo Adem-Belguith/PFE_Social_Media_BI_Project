@@ -1,0 +1,247 @@
+{
+  "name": "Content Approval (human-in-the-loop)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "content-approval",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "webhook-content-approval",
+      "name": "Webhook: receive draft",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 320],
+      "webhookId": "content-approval-v1"
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": { "__rl": true, "mode": "list", "value": "staging" },
+        "table": { "__rl": true, "mode": "list", "value": "content_approvals" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "draft_id":     "={{ $json.body.draft_id }}",
+            "platform":     "={{ $json.body.platform }}",
+            "program":      "={{ $json.body.program }}",
+            "headline":     "={{ $json.body.headline }}",
+            "body":         "={{ $json.body.body }}",
+            "target_day":   "={{ $json.body.target_day }}",
+            "target_hour":  "={{ $json.body.target_hour }}",
+            "predicted_er": "={{ $json.body.predicted_er }}",
+            "decision":     "pending",
+            "payload":      "={{ JSON.stringify($json.body) }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "outputColumns": ["id", "draft_id", "platform"]
+        }
+      },
+      "id": "insert-pending",
+      "name": "Insert pending approval",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [420, 320],
+      "credentials": {
+        "postgres": { "id": "expressfm-warehouse", "name": "Express FM warehouse" }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "EY <CHANGE_ME@gmail.com>",
+        "toEmail": "CHANGE_ME_editor@example.com",
+        "subject": "=Approve draft for {{ $('Webhook: receive draft').item.json.body.platform }} - {{ $('Webhook: receive draft').item.json.body.headline }}",
+        "emailFormat": "html",
+        "html": "={{ '<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#2E2E38;border:1px solid #e5e5e5;\">' + '<div style=\"background:#2E2E38;padding:20px;text-align:center;\"><span style=\"color:#FFE600;font-size:20px;font-weight:bold;\">EY</span><div style=\"color:#fff;font-size:13px;margin-top:4px;\">Draft awaiting your approval</div></div>' + '<div style=\"padding:22px;background:#fff;\">' + '<div style=\"font-size:12px;color:#747480;\">' + $('Webhook: receive draft').item.json.body.platform + ' \\u00b7 ' + ($('Webhook: receive draft').item.json.body.program || '') + ' \\u00b7 predicted ER ' + ($('Webhook: receive draft').item.json.body.predicted_er ?? '\\u2014') + '%</div>' + '<div style=\"font-size:16px;font-weight:bold;margin:8px 0;\">' + ($('Webhook: receive draft').item.json.body.headline || '') + '</div>' + '<div style=\"font-size:14px;white-space:pre-wrap;background:#f7f7f7;padding:12px;border-radius:4px;\">' + ($('Webhook: receive draft').item.json.body.body || '') + '</div>' + '<div style=\"font-size:13px;color:#747480;margin-top:8px;\">Suggested slot: ' + ($('Webhook: receive draft').item.json.body.target_day || '\\u2014') + ' at ' + ($('Webhook: receive draft').item.json.body.target_hour ?? '\\u2014') + ':00</div>' + '<div style=\"margin-top:20px;text-align:center;\">' + '<a href=\"' + $execution.resumeUrl + '&decision=approved\" style=\"background:#2e7d32;color:#fff;text-decoration:none;padding:11px 22px;border-radius:5px;font-weight:bold;display:inline-block;margin-right:8px;\">\\u2705 Approve</a>' + '<a href=\"' + $execution.resumeUrl + '&decision=rejected\" style=\"background:#c62828;color:#fff;text-decoration:none;padding:11px 22px;border-radius:5px;font-weight:bold;display:inline-block;\">\\u274c Reject</a>' + '</div>' + '<p style=\"color:#747480;font-size:11px;margin-top:18px;\">Approving logs the decision and schedules a reminder to post at the suggested slot. (Publishing is done by you \\u2014 platform credentials are out of scope for this project.)</p>' + '</div></div>' }}",
+        "options": {}
+      },
+      "id": "email-approval-request",
+      "name": "Email: approval request",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [640, 320],
+      "credentials": {
+        "smtp": { "id": "express-fm-smtp", "name": "Express FM Gmail SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "wait-decision",
+      "name": "Wait for decision",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [860, 320],
+      "webhookId": "content-approval-resume"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": { "__rl": true, "mode": "list", "value": "staging" },
+        "table": { "__rl": true, "mode": "list", "value": "content_approvals" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id":         "={{ $('Insert pending approval').item.json.id }}",
+            "decision":   "={{ $('Wait for decision').item.json.query.decision || 'approved' }}",
+            "decided_at": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": ["id"],
+          "schema": [],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "record-decision",
+      "name": "Record decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1080, 320],
+      "credentials": {
+        "postgres": { "id": "expressfm-warehouse", "name": "Express FM warehouse" }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "typeValidation": "loose" },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $('Wait for decision').item.json.query.decision || 'approved' }}",
+              "rightValue": "approved",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-approved",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1300, 320]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Next occurrence of (target_day at target_hour) strictly in the future.\nconst w = $('Webhook: receive draft').item.json.body;\nconst days = { sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };\nconst targetDay = days[String(w.target_day || '').toLowerCase()];\nconst hour = Number(w.target_hour);\nconst h = isNaN(hour) ? 9 : hour;\nconst now = new Date();\nconst d = new Date(now);\nd.setHours(h, 0, 0, 0);\nif (targetDay != null && !isNaN(targetDay)) {\n  while (d.getDay() !== targetDay || d <= now) {\n    d.setDate(d.getDate() + 1);\n    d.setHours(h, 0, 0, 0);\n  }\n} else if (d <= now) {\n  d.setDate(d.getDate() + 1);\n}\nreturn [{ json: { remind_at: d.toISOString() } }];"
+      },
+      "id": "compute-post-time",
+      "name": "Compute post time",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1520, 220]
+    },
+    {
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ $json.remind_at }}",
+        "options": {}
+      },
+      "id": "wait-until-slot",
+      "name": "Wait until slot",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1740, 220]
+    },
+    {
+      "parameters": {
+        "fromEmail": "EY <CHANGE_ME@gmail.com>",
+        "toEmail": "CHANGE_ME_editor@example.com",
+        "subject": "=Time to post: {{ $('Webhook: receive draft').item.json.body.headline }}",
+        "emailFormat": "html",
+        "html": "={{ '<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#2E2E38;border:1px solid #e5e5e5;\">' + '<div style=\"background:#2E2E38;padding:20px;text-align:center;\"><span style=\"color:#FFE600;font-size:20px;font-weight:bold;\">EY</span><div style=\"color:#fff;font-size:13px;margin-top:4px;\">\\u23f0 It\\u2019s the recommended slot \\u2014 post this now</div></div>' + '<div style=\"padding:22px;background:#fff;\">' + '<div style=\"font-size:12px;color:#747480;\">' + $('Webhook: receive draft').item.json.body.platform + '</div>' + '<div style=\"font-size:16px;font-weight:bold;margin:8px 0;\">' + ($('Webhook: receive draft').item.json.body.headline || '') + '</div>' + '<div style=\"font-size:14px;white-space:pre-wrap;background:#f7f7f7;padding:12px;border-radius:4px;\">' + ($('Webhook: receive draft').item.json.body.body || '') + '</div>' + '<p style=\"color:#747480;font-size:11px;margin-top:18px;\">You approved this draft earlier. Copy it into ' + $('Webhook: receive draft').item.json.body.platform + ' now \\u2014 this is the model\\u2019s best predicted slot.</p>' + '</div></div>' }}",
+        "options": {}
+      },
+      "id": "email-reminder",
+      "name": "Email: post reminder",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1960, 220],
+      "credentials": {
+        "smtp": { "id": "express-fm-smtp", "name": "Express FM Gmail SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": { "__rl": true, "mode": "list", "value": "staging" },
+        "table": { "__rl": true, "mode": "list", "value": "content_approvals" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id":            "={{ $('Insert pending approval').item.json.id }}",
+            "reminder_sent": true
+          },
+          "matchingColumns": ["id"],
+          "schema": [],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "mark-reminder-sent",
+      "name": "Mark reminder sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2180, 220],
+      "credentials": {
+        "postgres": { "id": "expressfm-warehouse", "name": "Express FM warehouse" }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: receive draft": {
+      "main": [[{ "node": "Insert pending approval", "type": "main", "index": 0 }]]
+    },
+    "Insert pending approval": {
+      "main": [[{ "node": "Email: approval request", "type": "main", "index": 0 }]]
+    },
+    "Email: approval request": {
+      "main": [[{ "node": "Wait for decision", "type": "main", "index": 0 }]]
+    },
+    "Wait for decision": {
+      "main": [[{ "node": "Record decision", "type": "main", "index": 0 }]]
+    },
+    "Record decision": {
+      "main": [[{ "node": "Approved?", "type": "main", "index": 0 }]]
+    },
+    "Approved?": {
+      "main": [
+        [{ "node": "Compute post time", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Compute post time": {
+      "main": [[{ "node": "Wait until slot", "type": "main", "index": 0 }]]
+    },
+    "Wait until slot": {
+      "main": [[{ "node": "Email: post reminder", "type": "main", "index": 0 }]]
+    },
+    "Email: post reminder": {
+      "main": [[{ "node": "Mark reminder sent", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "express-fm", "createdAt": "2026-05-25T00:00:00.000Z" },
+    { "name": "editorial", "createdAt": "2026-05-25T00:00:00.000Z" },
+    { "name": "human-in-the-loop", "createdAt": "2026-05-25T00:00:00.000Z" }
+  ]
+}
