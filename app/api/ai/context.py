@@ -57,7 +57,7 @@ class NewsroomContext:
         thousand-token block costs latency + money.
         """
         lines = [
-            "# Newsroom editorial context (warehouse snapshot)",
+            "# Editorial context (analytics snapshot)",
             "",
             f"Total posts in warehouse: {self.total_posts:,}",
         ]
