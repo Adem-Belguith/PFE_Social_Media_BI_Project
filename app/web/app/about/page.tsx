@@ -24,7 +24,7 @@ export default function AboutPage() {
           About this platform
         </h1>
         <p className="mt-1 text-muted-foreground">
-          A behind-the-scenes look at how Newsroom&rsquo;s editorial
+          A behind-the-scenes look at how the editorial
           intelligence works.
         </p>
       </div>
@@ -35,7 +35,7 @@ export default function AboutPage() {
         </CardHeader>
         <CardContent className="space-y-3 text-sm leading-relaxed">
           <p>
-            The platform turns Newsroom&rsquo;s posting history into
+            The platform turns your posting history into
             decision support for the editorial team. It uses four
             connected capabilities:
           </p>
@@ -54,7 +54,7 @@ export default function AboutPage() {
             <li>
               <strong className="text-ey-black">Studio</strong> &mdash;
               generate platform-tailored drafts from any news article,
-              grounded in what historically performs well for Newsroom.
+              grounded in what historically performs well for the newsroom.
             </li>
             <li>
               <strong className="text-ey-black">Assistant</strong> &mdash;

@@ -121,7 +121,7 @@ function StudioInner() {
         </h1>
         <p className="mt-1 text-muted-foreground">
           Generate platform-ready drafts from any news article &mdash;
-          tailored to Newsroom&rsquo;s voice, programs, and what&rsquo;s
+          tailored to your editorial voice, programs, and what&rsquo;s
           performed best historically. One click on a draft sends it to
           the predictor for a forecast and best posting time.
         </p>

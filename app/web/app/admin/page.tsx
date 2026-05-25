@@ -93,7 +93,7 @@ function AdminInner() {
         </h1>
         <p className="mt-1 text-muted-foreground">
           Review access requests, manage existing accounts, and control who
-          can use the Newsroom platform.
+          can use the platform.
         </p>
       </div>
 

@@ -100,7 +100,7 @@ export default function LoginPage() {
         <CardHeader>
           <CardTitle className="text-2xl">Sign in</CardTitle>
           <CardDescription>
-            Access Newsroom&rsquo;s editorial intelligence platform.
+            Access your editorial intelligence platform.
           </CardDescription>
         </CardHeader>
         <CardContent>

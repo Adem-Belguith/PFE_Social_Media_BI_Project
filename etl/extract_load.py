@@ -317,6 +317,31 @@ CREATE TABLE IF NOT EXISTS staging.pipeline_alerts (
     created_at      TIMESTAMPTZ  DEFAULT NOW(),
     acknowledged    BOOLEAN      DEFAULT FALSE,
     acknowledged_at TIMESTAMPTZ
+);
+
+-- CONTENT APPROVALS --
+-- One row per editorial draft routed through the n8n content-approval
+-- workflow. Like pipeline_alerts, n8n is the sole writer - the table is the
+-- durable decision log behind the human-in-the-loop approve step and the
+-- source for the timed post reminder. decision walks pending -> approved or
+-- rejected. NOTE: no semicolons in this comment block - the init_db splitter
+-- would cut the CREATE in half.
+CREATE TABLE IF NOT EXISTS staging.content_approvals (
+    id              BIGSERIAL    PRIMARY KEY,
+    draft_id        TEXT         NOT NULL,
+    platform        TEXT,
+    program         TEXT,
+    headline        TEXT,
+    body            TEXT,
+    decision        TEXT         NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+    decided_by      TEXT,
+    target_day      TEXT,
+    target_hour     INTEGER,
+    predicted_er    DOUBLE PRECISION,
+    reminder_sent   BOOLEAN      DEFAULT FALSE,
+    payload         JSONB,
+    created_at      TIMESTAMPTZ  DEFAULT NOW(),
+    decided_at      TIMESTAMPTZ
 )
 """
 
@@ -372,6 +397,8 @@ STAGING_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_quality_run           ON staging.quality_audit_log(run_id)",
     "CREATE INDEX IF NOT EXISTS idx_alerts_open           ON staging.pipeline_alerts(acknowledged, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_alerts_dag            ON staging.pipeline_alerts(dag_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_approvals_decision    ON staging.content_approvals(decision, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_approvals_reminder    ON staging.content_approvals(decision, reminder_sent)",
 ]
 
 

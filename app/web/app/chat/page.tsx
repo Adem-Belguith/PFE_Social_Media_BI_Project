@@ -70,7 +70,7 @@ export default function ChatPage() {
           Editorial assistant
         </h1>
         <p className="mt-1 text-muted-foreground">
-          Ask anything about Newsroom&rsquo;s programs, posting slots,
+          Ask anything about your programs, posting slots,
           and engagement performance &mdash; or about the latest Tunisian
           news. Every answer is grounded in real data and cites the
           specific numbers and articles it used.

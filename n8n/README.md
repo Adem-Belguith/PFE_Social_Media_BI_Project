@@ -1,9 +1,30 @@
 # n8n — workflow automation for Newsroom
 
-n8n sits next to Airflow and handles the "operational glue" jobs that don't
-belong in a data DAG: receiving alert webhooks, fanning them out to Slack /
-Discord / email, daily KPI digests, future auto-publish of approved drafts,
-etc.
+n8n is the **operational + editorial automation layer** that sits next to
+Airflow. Airflow orchestrates the *data pipeline*; n8n orchestrates the
+*product* — the jobs that don't belong in a data DAG because they call the
+serving API, wait on a human, or fan out to email. Each workflow proves a
+distinct capability:
+
+| # | Workflow | What it does | n8n capability | File |
+| - | -------- | ------------ | -------------- | ---- |
+| 1 | **Pipeline Run Report** | After each ETL run, emails what was ingested / changed (NEW·UPDATED·DELETED) / the 9-pass quality fixes — success **or** failure | Scheduled reporting over the CDC + quality tables | [pipeline_run_report.json](workflows/pipeline_run_report.json) |
+| 2 | **Morning Editorial Radar** | Reads today's news → drafts a post per story (Gemini) → scores it (predicted ER + band) → finds the best slot → emails a **ranked** opportunities digest | Multi-step API + AI orchestration (forward-looking) | [morning_editorial_radar.json](workflows/morning_editorial_radar.json) |
+| 3 | **Content Approval** | Receives a draft, emails the editor Approve/Reject buttons, **waits** for the click, logs the decision, then **waits until the recommended slot** to send a "post now" reminder | Human-in-the-loop (`Wait`/resume + timed wait) | [content_approval.json](workflows/content_approval.json) |
+| 4 | **Underperformer Post-Mortem** | Weekly: pulls the posts that fell furthest below the model's expectation, feeds each one's SHAP drivers to Gemini, emails a coaching note per post | SHAP + LLM diagnostics (backward-looking) | [underperformer_postmortem.json](workflows/underperformer_postmortem.json) |
+
+#2 and #4 are a matched pair: the Radar says *what to post next*, the
+Post-Mortem says *what to learn from what missed*. #2 → #3 is the other
+pair: a Radar opportunity becomes an approvable draft.
+
+> **History:** two earlier workflows — a failure-alert webhook and a
+> retrospective daily KPI brief — were retired. The Run Report (#1) now covers
+> failure visibility (it reports FAILED runs too) and the Radar (#2) supersedes
+> the retrospective brief. The `staging.pipeline_alerts` table and the DAGs'
+> `on_failure_callback` still exist; with the webhook workflow gone those POSTs
+> simply no-op (the helper in `etl/notifications.py` swallows the error). If you
+> want instant failure pings back, re-add a webhook→Postgres workflow or point
+> `N8N_WEBHOOK_URL_FAILURE` at a different sink.
 
 | Service | URL                         | Auth                                                       |
 | ------- | --------------------------- | ---------------------------------------------------------- |
@@ -13,6 +34,25 @@ etc.
 The full stack stays optional — if the n8n container is stopped, every
 Airflow callback that targets it logs a warning and continues. Nothing in
 the data pipeline depends on n8n being healthy.
+
+### Shared prerequisites for the new workflows
+
+- **Postgres credential** `Newsroom warehouse` and **SMTP credential**
+  `Newsroom Gmail SMTP` — set up once (see the two sections far below);
+  every workflow references them by these exact names.
+- **API calls** (#2 Radar, #4 Post-Mortem) hit the FastAPI service at
+  **`http://api:8000`** (the in-network service name from `docker-compose.yml`).
+  These endpoints (`/news`, `/generate-post`, `/score`, `/recommend`, `/chat`)
+  are **not auth-gated**, so no token is needed — but the `api` service must be
+  up and its `@production` model loaded (`GET http://localhost:8001/health`
+  → `model_loaded: true`). Gemini endpoints also need `GOOGLE_API_KEY` set on
+  the `api` service.
+- **`staging.content_approvals` table** (#3) is created by
+  `python scripts/init_db.py` (DDL lives in [etl/extract_load.py](../etl/extract_load.py)
+  next to `pipeline_alerts`). Run init once before publishing #3.
+- After importing each workflow: confirm the Postgres/SMTP nodes show the
+  bound credential (no red badge), replace the `CHANGE_ME` From/To addresses
+  in every Email node, then **Save → Publish**.
 
 ---
 
@@ -27,7 +67,7 @@ password — stored only locally in the `n8n_data` volume).
 
 ### 1 — Create the Postgres credential
 
-Workflows need a connection to the warehouse to write alerts:
+Workflows read the warehouse (run report, post-mortem) and log decisions (content approval):
 
 1. Sidebar → **Credentials** → **+ Add credential** → search **Postgres**.
 2. Fill in:
@@ -41,123 +81,9 @@ Workflows need a connection to the warehouse to write alerts:
    - **SSL:** disable
 3. **Save** — the test should turn green.
 
-### 2 — Import the starter workflow
+### 2 — Create the Gmail SMTP credential (configure IN the n8n UI — never paste it here)
 
-1. Sidebar → **Workflows** → top-right **⋯** → **Import from file**.
-2. Pick `n8n/workflows/airflow_failure_alert.json` *(also mounted read-only
-   inside the container at `/workflows/airflow_failure_alert.json` if you'd
-   rather paste than upload).*
-3. Open the imported workflow, verify the **Postgres** node is bound to
-   the `Newsroom warehouse` credential (n8n shows a red badge if not).
-4. **Important gotcha — remove the `id` row:** when n8n imports the
-   Postgres node, the "Map Each Column Manually" mode auto-populates
-   every column it sees in the table schema, **including the `id`
-   primary key (defaulted to `0`)**. If you leave it, the first insert
-   succeeds with `id=0` and every subsequent insert fails with a
-   duplicate-key error. To fix: open the Postgres node → scroll to
-   **Values to Send** → hover the `id` row → click the trash icon on
-   its left to remove it. The list must contain exactly 8 rows:
-   `dag_id`, `task_id`, `run_id`, `logical_date`, `severity`,
-   `error_message`, `source`, `payload`. Then **Save** + **Publish**.
-5. Top-right **Publish** → orange **Publish** in the modal.
-
-That's it — the webhook is now live at:
-
-```
-http://n8n:5678/webhook/airflow-failure      (inside docker network)
-http://localhost:5678/webhook/airflow-failure (from host)
-```
-
----
-
-## Smoke test
-
-From the host, fire a fake failure event:
-
-```powershell
-$body = @{
-  dag_id        = "newsroom_daily_etl"
-  task_id       = "ml_predictions"
-  run_id        = "manual__2026-05-18T10:00:00"
-  logical_date  = "2026-05-18T10:00:00+00:00"
-  severity      = "ERROR"
-  error_message = "smoke test from PowerShell"
-  source        = "manual"
-} | ConvertTo-Json
-
-Invoke-RestMethod -Method Post -Uri http://localhost:5678/webhook/airflow-failure `
-  -ContentType "application/json" -Body $body
-```
-
-Then check the alert landed:
-
-```powershell
-docker compose exec newsroom-db psql -U postgres -d newsroom `
-  -c "SELECT id, dag_id, task_id, severity, error_message, created_at
-      FROM staging.pipeline_alerts ORDER BY id DESC LIMIT 5;"
-```
-
-You should see your `smoke test from PowerShell` row.
-
----
-
-## How Airflow calls this
-
-Both DAGs (`newsroom_daily_etl`, `newsroom_weekly_bakeoff`) declare an
-`on_failure_callback` that ends up in [etl/notifications.py](../etl/notifications.py):
-
-```python
-post_failure_to_n8n({
-    "dag_id": dag_id,
-    "task_id": task_id,
-    "run_id": run_id,
-    "logical_date": exec_dt.isoformat(),
-    "severity": "ERROR",
-    "error_message": str(exception),
-    "source": "airflow",
-})
-```
-
-The webhook URL comes from the `N8N_WEBHOOK_URL_FAILURE` env var on the
-airflow services (set in `docker-compose.yml`). Override to `""` to disable
-the routing without touching code — the helper logs and returns silently.
-
----
-
-## Inspecting alerts
-
-```sql
--- Recent unacknowledged alerts
-SELECT id, dag_id, task_id, severity, created_at, error_message
-FROM staging.pipeline_alerts
-WHERE NOT acknowledged
-ORDER BY created_at DESC
-LIMIT 20;
-
--- Acknowledge an alert
-UPDATE staging.pipeline_alerts
-SET acknowledged = TRUE, acknowledged_at = NOW()
-WHERE id = <alert_id>;
-
--- Failure frequency per task in the last 30 days
-SELECT task_id, COUNT(*) AS n_failures
-FROM staging.pipeline_alerts
-WHERE created_at > NOW() - INTERVAL '30 days'
-GROUP BY task_id
-ORDER BY n_failures DESC;
-```
-
----
-
-## Daily Editorial Brief (email digest) — [workflows/daily_editorial_brief.json](workflows/daily_editorial_brief.json)
-
-A scheduled workflow that emails the editorial team an automated morning brief:
-top viral post, viral/underperformer counts, avg ER, best posting slot, and the
-active model version. The "so what" of the whole pipeline, delivered nightly.
-
-Flow: **Schedule (07:00 daily) → Postgres (one query) → Code (build HTML) → Email (SMTP)**.
-
-### 1 — Gmail SMTP credential (configure IN the n8n UI — never paste it here)
+All four workflows send email, so this is required.
 
 > ⚠️ Set the Gmail app-password **directly in the n8n Credentials screen**.
 > Do NOT send it in chat or commit it — n8n stores it encrypted in the
@@ -165,44 +91,105 @@ Flow: **Schedule (07:00 daily) → Postgres (one query) → Code (build HTML) �
 
 1. Sidebar → **Credentials** → **+ Add credential** → search **SMTP**.
 2. Fill in (reuse the same Gmail app-password as the API's `SMTP_*` in `.env`):
-   - **Credential name:** `Newsroom Gmail SMTP` *(must match — the workflow references this exact name)*
-   - **Host:** `smtp.gmail.com`
-   - **Port:** `587`
+   - **Credential name:** `Newsroom Gmail SMTP` *(must match — every workflow references this exact name)*
+   - **Host:** `smtp.gmail.com`  ·  **Port:** `587`
    - **User:** your Gmail address
    - **Password:** the 16-char Gmail app-password (App passwords, NOT your login password)
    - **SSL/TLS:** STARTTLS (port 587)
 3. **Save**.
 
-### 2 — Import + configure
+### 3 — Import each workflow
 
-1. Workflows → **⋯** → **Import from file** → `n8n/workflows/daily_editorial_brief.json`
-   (also mounted read-only at `/workflows/daily_editorial_brief.json` in the container).
-2. Open the **Postgres** node → confirm it's bound to `Newsroom warehouse`.
-3. Open the **Email: send brief** node → set:
-   - **From Email:** `Engagement Intelligence <your-gmail@gmail.com>`
-   - **To Email:** the editor's address (replace the `CHANGE_ME` placeholder)
-   - confirm the credential is `Newsroom Gmail SMTP`.
-4. **Save** + **Publish**.
+For every file in `workflows/`: Sidebar → **Workflows** → top-right **⋯** →
+**Import from file** (the folder is also mounted read-only at `/workflows/`
+inside the container). After import, open the workflow and:
 
-### 3 — Test it (no waiting for 07:00)
+- confirm each **Postgres** node is bound to `Newsroom warehouse` and each
+  **Email** node to `Newsroom Gmail SMTP` (red badge = unbound);
+- replace the `CHANGE_ME` From/To addresses in every Email node;
+- **Save → Publish**.
 
-Open the workflow → **Execute Workflow** (top-right). It runs the query against
-the live warehouse, builds the HTML, and sends the email immediately. Check the
-inbox — you should get the branded brief with the current top viral post.
-
-Schedule is `0 7 * * *` (07:00 daily, just after the 06:00 ETL DAG). Adjust in
-the Schedule node if needed.
+> **Postgres-insert gotcha (Content Approval only):** n8n's "Map Each Column
+> Manually" mode auto-fills the `id` primary key with `0`. Leave it and the
+> first insert works but every later one fails with a duplicate-key error.
+> Open the *Insert pending approval* node → **Values to Send** → remove the
+> `id` row (trash icon). The mapped columns should be `draft_id`, `platform`,
+> `program`, `headline`, `body`, `target_day`, `target_hour`, `predicted_er`,
+> `decision`, `payload` — no `id`.
 
 ---
 
-## What to add next (not done yet)
+## Per-workflow notes
 
-1. **Slack / Discord fan-out for failures** — add a node downstream of the
-   `airflow_failure_alert` Postgres insert. n8n has first-class nodes for both.
-2. **De-dup window** — silence repeat alerts for the same `(dag_id, task_id)`
-   within a 30-min window. Add an `IF` node that queries
-   `pipeline_alerts` for recent matches before fanning out.
-3. **Drift escalation** — second workflow: when `drift_monitor` flags a
-   feature as significantly drifting, post to GitHub Issues with the
-   feature list pre-filled.
-4. ✅ **Daily KPI digest** — DONE, see the Daily Editorial Brief section above.
+### 1 · Pipeline Run Report — [pipeline_run_report.json](workflows/pipeline_run_report.json)
+**Schedule 06:45 → Postgres (one query) → Code (HTML) → Email.** Reads the
+latest `staging.pipeline_runs` row plus its `staging.quality_audit_log`
+breakdown. Renders green/SUCCESS or red/FAILED (with the `error_message`).
+Test: **Execute Workflow** — it reports whatever the last ETL run did.
+
+### 2 · Morning Editorial Radar — [morning_editorial_radar.json](workflows/morning_editorial_radar.json)
+**Schedule 06:30 → `GET /news` → top 3 → per story: `/news/article` →
+`/generate-post` → `/score` → `/recommend` → Code ranks → Email.** The four
+per-item HTTP nodes run once per article and the final Code node re-joins them
+by index. Needs the `api` service up + model loaded + `GOOGLE_API_KEY` set.
+The `Pick top stories` Code node has a `TOP_N` constant (default 3). Test:
+**Execute Workflow** (takes ~10–20s — it makes several Gemini + model calls).
+
+### 3 · Content Approval — [content_approval.json](workflows/content_approval.json)
+**Webhook → insert pending → email Approve/Reject → `Wait` (resume) → record
+decision → if approved: `Wait until slot` → reminder email → mark sent.** This
+is the human-in-the-loop showcase: the approval email's buttons point at
+`$execution.resumeUrl`, so clicking one resumes the paused execution. On
+approve it computes the next occurrence of the draft's `(target_day,
+target_hour)` and pauses until then before sending the "post now" reminder.
+It **does not publish** — platform credentials are out of scope; the editor
+copies the approved draft in manually (swap the reminder node for a publish
+node if/when credentials exist). Writes to `staging.content_approvals` — run
+`python scripts/init_db.py` once so the table exists.
+
+Fire a test draft from the host:
+
+```powershell
+$body = @{
+  draft_id     = "test-001"
+  platform     = "LinkedIn"
+  program      = "Market Watch"
+  headline     = "Tunisia's startup ecosystem hits record funding"
+  body         = "Draft body the editor will review..."
+  target_day   = "Wednesday"
+  target_hour  = 12
+  predicted_er = 4.2
+} | ConvertTo-Json
+
+Invoke-RestMethod -Method Post `
+  -Uri http://localhost:5678/webhook/content-approval `
+  -ContentType "application/json" -Body $body
+```
+
+Then check the inbox for the approval email, click **Approve**, and verify:
+
+```powershell
+docker compose exec newsroom-db psql -U postgres -d newsroom `
+  -c "SELECT id, draft_id, decision, target_day, target_hour, reminder_sent, decided_at
+      FROM staging.content_approvals ORDER BY id DESC LIMIT 5;"
+```
+
+### 4 · Underperformer Post-Mortem — [underperformer_postmortem.json](workflows/underperformer_postmortem.json)
+**Schedule Sun 18:00 → Postgres (worst 5 underperformers + SHAP) → per post:
+`/chat` (Gemini coaching note) → Code → Email.** Joins `ml_anomaly_flags`
+(`anomaly_category = 'UNDERPERFORMED'`, latest `model_version`) to the post
+title and the engagement model's `shap_top_features`, then asks Gemini for a
+two-sentence coaching note grounded in the top negative drivers. Test:
+**Execute Workflow** (needs ML outputs present in the warehouse).
+
+---
+
+## Future work (out of scope for the 4-workflow set)
+
+- **Telegram/Slack fan-out + de-dup** — add a channel node to any of the
+  email workflows; for failures, guard with an `IF` that checks for a recent
+  matching alert before notifying.
+- **Drift escalation → GitHub issue** — a 5th workflow that opens a pre-filled
+  issue when `drift_monitor` flags a feature as significantly drifting.
+- **Real publish step** in Content Approval — swap the reminder email for a
+  Meta/LinkedIn node once platform credentials exist (a one-node change).

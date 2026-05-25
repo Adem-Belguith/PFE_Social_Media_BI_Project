@@ -5,7 +5,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Engagement Intelligence",
   description:
-    "AI-powered content studio, engagement forecasting, best-time recommender, and editorial assistant for Newsroom.",
+    "AI-powered content studio, engagement forecasting, best-time recommender, and editorial assistant for the newsroom.",
 };
 
 // Server-rendered root: ships html/body + global CSS + fonts only.

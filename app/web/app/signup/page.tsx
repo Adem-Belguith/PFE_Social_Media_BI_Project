@@ -110,7 +110,7 @@ export default function SignupPage() {
             <p className="text-sm text-muted-foreground">
               You won&rsquo;t be able to sign in until your request is
               approved. Approval is usually fast &mdash; check back later
-              or contact your Newsroom administrator.
+              or contact your administrator.
             </p>
             <Link href="/login" className="inline-block mt-4">
               <Button variant="outline">Back to sign in</Button>

@@ -150,7 +150,7 @@ export function ScoreForm({ onResult, onError, prefill }: Props) {
           Get a predicted engagement rate with a confidence range, the
           top factors driving the prediction, and a comparison to similar
           past posts at the same slot. Dropdowns reflect the real programs
-          and platforms in your Newsroom history.
+          and platforms in your history.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -224,7 +224,7 @@ export function ScoreForm({ onResult, onError, prefill }: Props) {
               {cats.categories.map((c) => <option key={c} value={c}>{c}</option>)}
             </NativeSelect>
             <p className="text-xs text-muted-foreground">
-              At Newsroom each program belongs to a single category, so
+              Each program belongs to a single category, so
               the prediction follows from the <strong>program</strong> you
               pick &mdash; the category field updates automatically.
             </p>
