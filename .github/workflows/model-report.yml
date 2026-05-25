@@ -96,7 +96,7 @@ jobs:
         run: python scripts/ci_train_engagement.py
 
       - name: Set up CML
-        uses: iterative/setup-cml@v2
+        uses: iterative/setup-cml@v3
 
       - name: Post report as PR comment
         env:
