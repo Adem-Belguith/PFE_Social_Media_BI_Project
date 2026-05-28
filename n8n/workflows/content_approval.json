@@ -35,7 +35,23 @@
             "payload":      "={{ JSON.stringify($json.body) }}"
           },
           "matchingColumns": [],
-          "schema": [],
+          "schema": [
+            { "id": "id",            "displayName": "id",            "type": "number",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "removed": true },
+            { "id": "draft_id",      "displayName": "draft_id",      "type": "string",   "required": true,  "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "platform",      "displayName": "platform",      "type": "string",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "program",       "displayName": "program",       "type": "string",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "headline",      "displayName": "headline",      "type": "string",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "body",          "displayName": "body",          "type": "string",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "decision",      "displayName": "decision",      "type": "string",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "decided_by",    "displayName": "decided_by",    "type": "string",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "removed": true },
+            { "id": "target_day",    "displayName": "target_day",    "type": "string",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "target_hour",   "displayName": "target_hour",   "type": "number",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "predicted_er",  "displayName": "predicted_er",  "type": "number",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "reminder_sent", "displayName": "reminder_sent", "type": "boolean",  "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "removed": true },
+            { "id": "payload",       "displayName": "payload",       "type": "object",   "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true },
+            { "id": "created_at",    "displayName": "created_at",    "type": "dateTime", "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "removed": true },
+            { "id": "decided_at",    "displayName": "decided_at",    "type": "dateTime", "required": false, "defaultMatch": false, "display": true, "canBeUsedToMatch": true, "removed": true }
+          ],
           "attemptToConvertTypes": true,
           "convertFieldsToString": false
         },
