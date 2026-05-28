@@ -83,3 +83,9 @@ htmlcov/
 # Kept local-only; share via OneDrive/Drive or Git LFS if it must be versioned.
 DashboardPFE.pbix
 *.pbix
+
+# Defense/submission artefacts kept local-only — large binaries / scratch files
+# that shouldn't bloat the repo. The LaTeX thesis source in /report/ is left
+# untracked separately (intentional decision, not committed yet).
+Restitution*.pdf
+/report.zip
