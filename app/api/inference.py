@@ -27,6 +27,7 @@ from mlflow import MlflowClient
 from etl.db import get_conn
 from etl.ml.features import FeaturePipeline
 
+from . import similarity
 from .schemas import (
     CategoriesResponse,
     CohortReference,
@@ -37,6 +38,7 @@ from .schemas import (
     ScoreRequest,
     ScoreResponse,
     ShapFeature,
+    SimilarPost,
     SlotScore,
 )
 
@@ -239,6 +241,23 @@ def score(request: ScoreRequest) -> ScoreResponse:
     # 3.9% on average; that tracks."
     cohort = _cohort_reference(request)
 
+    # Content similarity — semantic, not metadata. Top-5 past posts whose
+    # text-embedding is closest to the draft. Complements the cohort
+    # (same-time-slot) by showing same-topic. Empty list if the corpus
+    # didn't load at startup (degraded mode).
+    sim_text = f"{request.title or ''} {request.description or ''}".strip()
+    similar = [
+        SimilarPost(
+            post_id=row.post_id,
+            title=row.title,
+            platform=row.platform,
+            program=row.program,
+            engagement_rate=row.engagement_rate,
+            similarity=row.similarity,
+        )
+        for row in similarity.find_similar(sim_text, k=5)
+    ]
+
     return ScoreResponse(
         predicted_engagement_rate=point,
         predicted_lower=lower,
@@ -246,6 +265,7 @@ def score(request: ScoreRequest) -> ScoreResponse:
         conformal_alpha=0.2,
         shap_top_features=shap_top,
         cohort=cohort,
+        similar_posts=similar,
         model_version=f"v{_BUNDLE.model_version}",
         model_algorithm=_BUNDLE.algorithm,
     )
@@ -485,12 +505,19 @@ def _shap_top_k(X_arr: np.ndarray, feature_names: list[str], k: int = 5) -> list
 
 
 def _cohort_reference(req: ScoreRequest) -> CohortReference:
-    """Postgres query: posts with same platform + program + day_of_week +
-    hour ± 1. Returns aggregate stats over their actual engagement rates.
+    """Reference cohort = posts in the user's time slot UNION top-K posts
+    whose text-embedding is closest to the draft. Deduped by post_id,
+    aggregated over the union.
 
-    Mirrors etl/ml/backtest._find_matched_cohort_er so the in-API cohort
-    matches the training-time matched-cohort design.
+    Why both: pure metadata match (platform + program + day + hour ±2)
+    keeps the cohort small (~50 posts even on a 49k corpus) and ignores
+    that this draft might be about a topic that historically over- or
+    under-performs. Pure NLP match ignores that the same topic may
+    behave differently on Instagram-evening vs LinkedIn-morning. The
+    union gives a wider, content-aware baseline without losing the
+    time-slot anchor.
     """
+    # ── Part 1 — time-slot posts (SQL) ─────────────────────────────────
     conn = get_conn()
     try:
         cur = conn.cursor()
@@ -499,50 +526,90 @@ def _cohort_reference(req: ScoreRequest) -> CohortReference:
         # engagement_total / reach when reach > 0, else 0.
         cur.execute(
             """
-            WITH cohort AS (
-                SELECT
-                    CASE WHEN f.reach > 0
-                         THEN f.engagement_total::DOUBLE PRECISION / f.reach
-                         ELSE 0
-                    END AS er
-                FROM warehouse.fact_post_metrics f
-                JOIN warehouse.dim_platform p ON p.platform_id = f.platform_id
-                JOIN warehouse.dim_program  g ON g.program_id  = f.program_id
-                JOIN warehouse.dim_date     d ON d.date_id     = f.date_id
-                WHERE p.platform_name   = %s
-                  AND g.program_name    = %s
-                  AND d.day_of_week     = %s
-                  AND f.published_hour BETWEEN %s AND %s
-            )
             SELECT
-                COUNT(*) AS n,
-                AVG(er),
-                PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY er),
-                PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY er),
-                PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY er)
-            FROM cohort
+                f.post_id,
+                CASE WHEN f.reach > 0
+                     THEN f.engagement_total::DOUBLE PRECISION / f.reach
+                     ELSE 0
+                END AS er
+            FROM warehouse.fact_post_metrics f
+            JOIN warehouse.dim_platform p ON p.platform_id = f.platform_id
+            JOIN warehouse.dim_program  g ON g.program_id  = f.program_id
+            JOIN warehouse.dim_date     d ON d.date_id     = f.date_id
+            WHERE p.platform_name   = %s
+              AND g.program_name    = %s
+              AND d.day_of_week     = %s
+              AND f.published_hour BETWEEN %s AND %s
             """,
             (
                 req.platform, req.program, req.day_of_week,
                 # ±2-hour window — wider than the backtest's ±1 because the
                 # UI shows the cohort as a "for reference" anchor, not a
-                # rigorous statistical match. Empty cohorts confuse users
-                # more than slightly fuzzier ones inform them.
+                # rigorous statistical match.
                 max(0, req.published_hour - 2), min(23, req.published_hour + 2),
             ),
         )
-        row = cur.fetchone()
+        slot_rows = cur.fetchall()  # [(post_id, er), ...]
         cur.close()
     finally:
         conn.close()
 
-    n = int(row[0] or 0)
+    # ── Part 2 — NLP-similar posts (in-memory cosine over corpus) ─────
+    sim_text = f"{req.title or ''} {req.description or ''}".strip()
+    # k=50 — wide enough to materially expand the slot cohort
+    # (which is typically ~50 itself) without diluting it with noise.
+    similar_rows = similarity.find_similar(sim_text, k=50)
+
+    # ── Union by post_id (dedupe), aggregate ──────────────────────────
+    combined: dict[str, float] = {pid: float(er or 0.0) for pid, er in slot_rows}
+    for r in similar_rows:
+        # setdefault — if a post is in both buckets, keep the slot ER
+        # (same warehouse value either way, just avoiding a redundant write).
+        combined.setdefault(r.post_id, r.engagement_rate)
+
+    if not combined:
+        return CohortReference(
+            n_matched=0,
+            avg_engagement_rate=None,
+            median_engagement_rate=None,
+            p25=None,
+            p75=None,
+        )
+
+    ers = np.fromiter(combined.values(), dtype=np.float64)
     return CohortReference(
-        n_matched=n,
-        avg_engagement_rate=float(row[1]) if row[1] is not None else None,
-        median_engagement_rate=float(row[2]) if row[2] is not None else None,
-        p25=float(row[3]) if row[3] is not None else None,
-        p75=float(row[4]) if row[4] is not None else None,
+        n_matched=int(ers.size),
+        avg_engagement_rate=float(np.mean(ers)),
+        median_engagement_rate=float(np.median(ers)),
+        p25=float(np.percentile(ers, 25)),
+        p75=float(np.percentile(ers, 75)),
+    )
+
+
+def cohort_for_article(article_title: str, article_text: str, k: int = 50) -> CohortReference:
+    """Studio equivalent of `_cohort_reference`. Studio drafts haven't
+    picked a slot yet (no platform/program/day/hour), so the metadata
+    half doesn't apply — this is the NLP-only branch: aggregate ER
+    over the top-K text-embedding-nearest past posts. Same return
+    shape as the Score cohort so the UI card is reusable verbatim.
+    """
+    text = f"{article_title or ''} {article_text or ''}".strip()
+    rows = similarity.find_similar(text, k=k)
+    if not rows:
+        return CohortReference(
+            n_matched=0,
+            avg_engagement_rate=None,
+            median_engagement_rate=None,
+            p25=None,
+            p75=None,
+        )
+    ers = np.fromiter((r.engagement_rate for r in rows), dtype=np.float64, count=len(rows))
+    return CohortReference(
+        n_matched=int(ers.size),
+        avg_engagement_rate=float(np.mean(ers)),
+        median_engagement_rate=float(np.median(ers)),
+        p25=float(np.percentile(ers, 25)),
+        p75=float(np.percentile(ers, 75)),
     )
 
 

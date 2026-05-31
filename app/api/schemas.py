@@ -82,6 +82,18 @@ class CohortReference(BaseModel):
     p75: float | None
 
 
+class SimilarPost(BaseModel):
+    """One historical post returned by content-similarity lookup
+    (cosine over multilingual sentence embeddings — NOT metadata matching).
+    The cohort field above is for time-slot matching; this is for text."""
+    post_id: str
+    title: str
+    platform: str
+    program: str
+    engagement_rate: float
+    similarity: float = Field(..., description="Cosine similarity, 0–1")
+
+
 class ScoreResponse(BaseModel):
     predicted_engagement_rate: float = Field(..., description="Point prediction (0-1)")
     predicted_lower: float = Field(..., description="Conformal 10th percentile")
@@ -89,6 +101,10 @@ class ScoreResponse(BaseModel):
     conformal_alpha: float = Field(0.2, description="Miscoverage rate (1 - coverage)")
     shap_top_features: list[ShapFeature]
     cohort: CohortReference
+    similar_posts: list[SimilarPost] = Field(
+        default_factory=list,
+        description="Top-5 most semantically similar past posts (by sentence embedding cosine).",
+    )
     model_version: str
     model_algorithm: str
 
@@ -201,6 +217,18 @@ class GeneratePostResponse(BaseModel):
     long_form_title: str = ""
     long_form_article: str = ""
     drafts: list[GeneratedDraft] = []
+    similar_posts: list[SimilarPost] = Field(
+        default_factory=list,
+        description="Top-5 past posts whose content most resembles this article (cosine on embeddings).",
+    )
+    cohort: CohortReference | None = Field(
+        default=None,
+        description=(
+            "Studio cohort — aggregate engagement stats over past posts whose "
+            "content is closest to this article (NLP-only, since no slot is "
+            "picked yet). Same shape as the Score cohort so the UI is reusable."
+        ),
+    )
 
 # Chat
 class ChatMessage(BaseModel):

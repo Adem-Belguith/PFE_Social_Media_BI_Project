@@ -1,6 +1,6 @@
 "use client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { ScoreResponse } from "@/lib/api";
+import type { CohortReference, ScoreResponse, SimilarPost } from "@/lib/api";
 import { cn, friendlyFeature, pct, pp } from "@/lib/utils";
 
 type Props = { result: ScoreResponse };
@@ -9,7 +9,10 @@ export function Results({ result }: Props) {
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <PredictionCard result={result} />
-      <CohortCard result={result} />
+      <CohortCard
+        cohort={result.cohort}
+        subtitle="(same time slot, or similar content)"
+      />
       <div className="md:col-span-2">
         <ShapCard result={result} />
       </div>
@@ -83,9 +86,15 @@ function PredictionCard({ result }: Props) {
   );
 }
 
-// ── Similar past posts ────────────────────────────────────────────────────
-function CohortCard({ result }: Props) {
-  const { cohort } = result;
+// ── Reference cohort (reusable: takes cohort + subtitle props) ───────────
+// Used by Score (slot UNION NLP-similar) and Studio (NLP-only, no slot).
+export function CohortCard({
+  cohort,
+  subtitle,
+}: {
+  cohort: CohortReference;
+  subtitle: string;
+}) {
   return (
     <Card>
       <CardHeader>
@@ -96,9 +105,9 @@ function CohortCard({ result }: Props) {
       <CardContent>
         {cohort.n_matched === 0 ? (
           <div className="text-sm text-muted-foreground">
-            No similar past posts found for this slot. The prediction is
-            based on the model alone &mdash; consider widening the slot
-            or revisiting this once more data is available.
+            No past posts found for this slot or topic. The prediction is
+            based on the model alone &mdash; revisit once more data is
+            available.
           </div>
         ) : (
           <>
@@ -106,10 +115,9 @@ function CohortCard({ result }: Props) {
               {cohort.avg_engagement_rate !== null ? pct(cohort.avg_engagement_rate, 2) : "—"}
             </div>
             <div className="text-sm text-muted-foreground">
-              average engagement across <strong>{cohort.n_matched}</strong> similar past posts
+              average engagement across <strong>{cohort.n_matched}</strong> past posts
               <br />
-              (same platform &middot; same program &middot; same weekday
-              &middot; same hour &plusmn; 1)
+              {subtitle}
             </div>
             {cohort.median_engagement_rate !== null && (
               <div className="mt-4 grid grid-cols-3 gap-3 text-center">
@@ -120,6 +128,53 @@ function CohortCard({ result }: Props) {
             )}
           </>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Most similar past content (semantic, embedding-cosine) ───────────────
+export function SimilarPostsCard({ posts }: { posts: SimilarPost[] }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base font-normal text-muted-foreground">
+          Most similar past content
+        </CardTitle>
+        <p className="text-xs text-muted-foreground mt-1">
+          Top {posts.length} past posts whose text is closest to this draft
+          &mdash; matched on meaning, not time of day.
+        </p>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y divide-ey-grey-100">
+          {posts.map((p) => (
+            <li
+              key={p.post_id}
+              className="grid grid-cols-[1fr_auto] gap-4 py-3 items-start"
+            >
+              <div className="min-w-0">
+                <div
+                  className="text-sm font-medium text-ey-black truncate"
+                  title={p.title}
+                >
+                  {p.title}
+                </div>
+                <div className="text-xs text-muted-foreground mt-0.5">
+                  {p.platform} &middot; {p.program}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="text-sm font-semibold text-ey-black tabular-nums">
+                  {pct(p.engagement_rate, 2)}
+                </div>
+                <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                  {(p.similarity * 100).toFixed(0)}% match
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
       </CardContent>
     </Card>
   );
