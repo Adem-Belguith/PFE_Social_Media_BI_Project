@@ -1,91 +1,90 @@
-# Environment variables
+# Dependencies / Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+env/
+ENV/
+*.egg-info/
+
+# Secrets / local env
 .env
 .env.local
 .env.*.local
+.env*.local
+config/secrets.py
+*.key
+*.pem
 
-# Claude Code local state (scheduled_tasks.lock, etc.) — never commit
-.claude/
-
-# Airflow logs and database
-airflow_db_data/
-logs/
-*.log
-
-# Python — anchor distribution-artifact dirs to the repo root so they
-# don't shadow same-named directories deeper in the tree. Before:
-# `lib/` (no slash) silently excluded app/web/lib/ — the Next.js app's
-# entire source-helper folder — which broke CI for two days before we
-# caught it because next dev/build worked locally off the unignored
-# files. Always anchor build-artifact globs.
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
+# Production build artifacts (setuptools / build) — anchored to repo root
+# so they don't shadow same-named sub-trees (e.g. app/web/lib)
+/lib/
 /build/
-/develop-eggs/
 /dist/
-/downloads/
+/sdist/
+/wheels/
+/var/
 /eggs/
 /.eggs/
-/lib/
-/lib64/
-/parts/
-/sdist/
-/var/
-/wheels/
-*.egg-info/
-.installed.cfg
 *.egg
+/parts/
+/develop-eggs/
+/downloads/
+.installed.cfg
+MANIFEST
 
-# Virtual environments
-venv/
-env/
-ENV/
-.venv
+# Airflow
+logs/
+airflow.db
+airflow.cfg
+airflow-webserver.pid
+standalone_admin_password.txt
+unittest.cfg
 
-# IDE
+# ML models / tracking
+*.pkl
+*.joblib
+mlruns/
+
+# Reports (generated quality reports)
+reports/
+reports/quality_report_*.json
+*.log
+
+# Power BI (workbook is local-only — too large for GitHub)
+*.pbix
+DashboardPFE.pbix
+
+# Data files (platform JSON/CSV exports)
+/data/
+
+# IDE / OS
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
-
-# OS
 .DS_Store
-Thumbs.db
 
-# PostgreSQL
-*.sql
-dump.sql
-
-# Reports — per-run audit JSON (one per pipeline execution).
-# These are run artifacts, like logs; the database holds the same data.
-reports/
-
-# MLflow local file-store (Phase 3b). When MLFLOW_TRACKING_URI is unset
-# the pipeline writes runs + artifacts here. Same logic as reports/:
-# valuable while debugging, useless to commit.
-mlruns/
-mlartifacts/
-
-# Pytest / Ruff caches
-.pytest_cache/
-.ruff_cache/
+# Node / Next.js (web app)
+node_modules/
+.pnp
+.pnp.js
 .coverage
-htmlcov/
+.next/
 
-# Standalone reference (integrated into app/api/ai/ and app/web/app/{news,studio,chat})
-/new project/
-.tmp_*
-
-# Power BI workbook — binary, exceeds GitHub's 100 MB file limit (118 MB).
-# Kept local-only; share via OneDrive/Drive or Git LFS if it must be versioned.
-DashboardPFE.pbix
-*.pbix
-
-# Defense/submission artefacts kept local-only — large binaries / scratch files
-# that shouldn't bloat the repo. The LaTeX thesis source in /report/ is left
-# untracked separately (intentional decision, not committed yet).
+# Misc local artifacts
 Restitution*.pdf
 /report.zip
+new project/
+
+# Presentation docs — intentionally local-only
+docs/PRESENTATION_DETAILED.md
+docs/PRESENTATION_REVISED.md
+docs/PRESENTATION_SCRIPT.md
+docs/PROJECT_EXPLAINED_SIMPLE.md
+docs/TECHNICAL_STUDY_GUIDE.md
+
+# LaTeX report source — intentionally local-only
+/report/
+
+# Figure-generation scripts — intentionally local-only
+scripts/generate_eda_figures.py
+scripts/generate_ml_figures.py
