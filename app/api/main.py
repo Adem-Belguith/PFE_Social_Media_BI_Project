@@ -52,7 +52,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from etl.db import get_conn, test_connection
 
-from . import inference, metrics
+from . import inference, metrics, similarity
 from .auth.routes import router as auth_router
 from .auth.schema import ensure_auth_schema
 from .schemas import (
@@ -69,6 +69,7 @@ from .schemas import (
     RecommendResponse,
     ScoreRequest,
     ScoreResponse,
+    SimilarPost,
 )
 
 logging.basicConfig(
@@ -130,6 +131,16 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         log.warning(f"[startup] NLP warmup failed (will fall back at request time): {exc}")
 
+    # Load the content-similarity corpus (~49k embeddings into a numpy
+    # matrix in process memory). Done AFTER NLP warmup so model load
+    # time doesn't get charged to similarity. Non-fatal: if it fails,
+    # find_similar() returns [] and the UI hides the card.
+    log.info("[startup] loading similarity corpus…")
+    n = similarity.load_corpus()
+    if n > 0:
+        log.info(f"[startup] similarity corpus ready: {n} posts")
+    else:
+        log.warning("[startup] similarity corpus empty — similar-posts card will be hidden")
 
     yield
     log.info("[shutdown] bye")
@@ -405,6 +416,25 @@ def generate_post_endpoint(req: GeneratePostRequest) -> GeneratePostResponse:
             detail="Gemini returned no drafts (likely rate-limited — retry shortly).",
         )
 
+    # Content similarity for the Studio cohort card — aggregate ER stats
+    # over the top-K past posts whose text-embedding is closest to the
+    # article. Same card UI as Score's "Similar past posts", but the
+    # metadata half doesn't apply here (no slot picked yet). similar_posts
+    # is kept as a returned-but-unused field for future re-enablement.
+    sim_text = f"{req.article_title} {req.article_text or ''}".strip()
+    similar = [
+        SimilarPost(
+            post_id=row.post_id,
+            title=row.title,
+            platform=row.platform,
+            program=row.program,
+            engagement_rate=row.engagement_rate,
+            similarity=row.similarity,
+        )
+        for row in similarity.find_similar(sim_text, k=5)
+    ]
+    cohort = inference.cohort_for_article(req.article_title, req.article_text or "")
+
     return GeneratePostResponse(
         program_suggestion=raw.get("program_suggestion", ""),
         rationale=raw.get("rationale", ""),
@@ -412,6 +442,8 @@ def generate_post_endpoint(req: GeneratePostRequest) -> GeneratePostResponse:
         long_form_title=raw.get("long_form_title", ""),
         long_form_article=raw.get("long_form_article", ""),
         drafts=raw.get("drafts", []),
+        similar_posts=similar,
+        cohort=cohort,
     )
 
 

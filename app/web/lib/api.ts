@@ -56,6 +56,15 @@ export interface CohortReference {
   p75: number | null;
 }
 
+export interface SimilarPost {
+  post_id: string;
+  title: string;
+  platform: string;
+  program: string;
+  engagement_rate: number;
+  similarity: number;
+}
+
 export interface ScoreResponse {
   predicted_engagement_rate: number;
   predicted_lower: number;
@@ -63,6 +72,7 @@ export interface ScoreResponse {
   conformal_alpha: number;
   shap_top_features: ShapFeature[];
   cohort: CohortReference;
+  similar_posts: SimilarPost[];
   model_version: string;
   model_algorithm: string;
 }
@@ -192,6 +202,8 @@ export interface GeneratePostResponse {
   long_form_title: string;
   long_form_article: string;
   drafts: GeneratedDraft[];
+  similar_posts: SimilarPost[];
+  cohort: CohortReference | null;
 }
 
 export interface GeneratePostRequest {

@@ -84,15 +84,24 @@ class NewsroomContext:
                 f"## Top audience cities: {', '.join(self.top_cities[:5])}",
             ]
         if self.best_slots:
+            # Group by platform so the LLM can pick the right slot per draft
+            # (Facebook draft → use a Facebook slot, not Instagram's).
+            by_platform: dict[str, list[dict]] = {}
+            for s in self.best_slots:
+                by_platform.setdefault(s["platform"], []).append(s)
             lines += [
                 "",
-                "## Top-performing weekly slots (real posts only)",
+                "## Top-performing weekly slots — PER PLATFORM",
+                "When suggesting a slot for a draft, use the slots listed under "
+                "that draft's platform. Do NOT borrow another platform's slot.",
             ]
-            for s in self.best_slots[:5]:
-                lines.append(
-                    f"- {s['platform']} · {s['day_of_week']} {s['hour']:02d}:00 → "
-                    f"avg ER {s['avg_er']*100:.2f}% (n={s['n']})"
-                )
+            for platform_name in sorted(by_platform.keys()):
+                lines.append(f"\n**{platform_name}**")
+                for s in by_platform[platform_name]:
+                    lines.append(
+                        f"- {s['day_of_week']} {s['hour']:02d}:00 → "
+                        f"avg ER {s['avg_er']*100:.2f}% (n={s['n']})"
+                    )
         if self.recent_viral:
             lines += [
                 "",
@@ -163,21 +172,39 @@ def _build_context() -> NewsroomContext:
         )
         top_cities = [r[0] for r in cur.fetchall()]
 
-        # Best (platform, day, hour) slots
+        # Best (platform, day, hour) slots — top 3 PER PLATFORM (window
+        # function). Plain `LIMIT 8` over all platforms can be dominated
+        # by one platform (e.g. Instagram), leaving Facebook/LinkedIn with
+        # no specific slot in the prompt — the LLM then borrows another
+        # platform's slot in best_slot_hint. Per-platform partitioning
+        # guarantees every active platform contributes its own best slots.
         cur.execute(
             """
-            SELECT pl.platform_name, d.day_of_week, f.published_hour,
-                   AVG(CASE WHEN f.reach > 0
-                            THEN f.engagement_total::float / f.reach
-                            ELSE 0 END) AS avg_er,
-                   COUNT(*) AS n
-            FROM warehouse.fact_post_metrics f
-            JOIN warehouse.dim_platform pl ON pl.platform_id = f.platform_id
-            JOIN warehouse.dim_date d ON d.date_id = f.date_id
-            GROUP BY pl.platform_name, d.day_of_week, f.published_hour
-            HAVING COUNT(*) >= 3
-            ORDER BY avg_er DESC
-            LIMIT 8
+            WITH agg AS (
+                SELECT pl.platform_name,
+                       d.day_of_week,
+                       f.published_hour,
+                       AVG(CASE WHEN f.reach > 0
+                                THEN f.engagement_total::float / f.reach
+                                ELSE 0 END) AS avg_er,
+                       COUNT(*) AS n
+                FROM warehouse.fact_post_metrics f
+                JOIN warehouse.dim_platform pl ON pl.platform_id = f.platform_id
+                JOIN warehouse.dim_date d ON d.date_id = f.date_id
+                GROUP BY pl.platform_name, d.day_of_week, f.published_hour
+                HAVING COUNT(*) >= 3
+            ),
+            ranked AS (
+                SELECT platform_name, day_of_week, published_hour, avg_er, n,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY platform_name ORDER BY avg_er DESC
+                       ) AS rk
+                FROM agg
+            )
+            SELECT platform_name, day_of_week, published_hour, avg_er, n
+            FROM ranked
+            WHERE rk <= 3
+            ORDER BY platform_name, avg_er DESC
             """
         )
         best_slots = [

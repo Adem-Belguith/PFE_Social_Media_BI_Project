@@ -126,6 +126,7 @@ function TopNav() {
           <NavLink href="/studio" label="Studio" highlight />
           <NavLink href="/news" label="News" />
           <NavLink href="/chat" label="Assistant" highlight />
+          <NavLink href="/dashboard" label="Dashboard" />
           <div className="w-px h-5 bg-ey-grey-700 mx-2" />
           <NavLink href="/about" label="About" />
           {user?.role === "admin" && <NavLink href="/admin" label="Admin" />}
