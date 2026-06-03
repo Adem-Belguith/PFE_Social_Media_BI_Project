@@ -68,25 +68,39 @@ import pandas as pd
 log = logging.getLogger(__name__)
 
 
-# Topic keywords for human-readable community labels. Auto-discovered Louvain
+# Hashtag -> topic for human-readable community labels. Auto-discovered Louvain
 # communities have no inherent name; labelling by the highest-PageRank member
 # produced confusing names (a whole region cluster called "#monastir"). Instead
-# we name each community by the DOMINANT topic of its members. Generic heuristic
-# (works on real hashtags too); falls back to "Media" for bridge/general tags.
+# we name each community by the DOMINANT topic of its members. An EXACT map is
+# used (not substring keywords) because short tokens like "ia" falsely matched
+# "med-IA" / "entrepreneur-IA-t". Unknown tags fall back to substring keywords.
+_HASHTAG_TOPIC_MAP = {
+    "techtn": "Tech", "techtrendstn": "Tech", "ia": "Tech", "innovation": "Tech",
+    "data": "Tech", "transformationdigitale": "Tech", "startuptunisia": "Tech",
+    "socialmedia": "Tech",
+    "business": "Business", "businesstn": "Business", "finance": "Business",
+    "financeexpress": "Business", "economie": "Business", "ecomag": "Business",
+    "gestion": "Business", "investissement": "Business", "pme": "Business",
+    "entrepreneuriat": "Business", "leadership": "Business",
+    "bizerte": "Regions", "gabes": "Regions", "gabès": "Regions", "kairouan": "Regions",
+    "monastir": "Regions", "nabeul": "Regions", "sfax": "Regions", "sousse": "Regions",
+    "tunis": "Regions",
+    "actualite": "Media", "media": "Media", "expressfm": "Media", "tunisie": "Media",
+    "interview": "Media", "invitedujour": "Media", "video": "Media",
+}
 _TOPIC_KEYWORDS = [
-    ("Tech",     ("tech", "data", "ia", "innov", "digital", "startup", "social")),
-    ("Business", ("business", "finance", "eco", "gestion", "invest", "pme",
-                  "entrepre", "leader", "market")),
-    ("Regions",  ("bizerte", "gab", "kairouan", "monastir", "nabeul", "sfax",
-                  "sousse", "tunis")),
+    ("Tech",     ("tech", "innov", "digital", "startup")),
+    ("Business", ("business", "finance", "econom", "gestion", "invest", "pme",
+                  "entrepre", "leader")),
+    ("Regions",  ("bizerte", "kairouan", "monastir", "nabeul", "sfax", "sousse")),
 ]
 
 
 def _tag_topic(tag: str) -> str:
-    """Heuristic topic of a hashtag for community labelling."""
-    t = tag.lstrip("#").lower()
-    if t == "tunisie":           # the bridge/hub tag — not a region for naming
-        return "Media"
+    """Topic of a hashtag for community labelling (exact map, keyword fallback)."""
+    t = tag.lstrip("#").lower().strip()
+    if t in _HASHTAG_TOPIC_MAP:
+        return _HASHTAG_TOPIC_MAP[t]
     for label, kws in _TOPIC_KEYWORDS:
         if any(k in t for k in kws):
             return label
