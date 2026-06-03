@@ -446,11 +446,20 @@ def _upsert_posts_incremental(conn, rows: list[dict], run_id: str) -> ChangeStat
             stats.updated += 1
             change_log_rows.append((run_id, pid, "UPDATED", existing[pid]["hash"], new_hash))
 
-    # Soft-delete posts that disappeared from the source
+    # Soft-delete posts that disappeared from the source.
+    # IMPORTANT: the disappearance check must scan ALL active posts in the DB,
+    # not just the incoming batch. `existing` above is intentionally filtered to
+    # incoming post_ids (for NEW/UPDATED classification) — so it can NEVER
+    # contain a post that's absent from the current source, which made this a
+    # silent no-op (deleted_ids was always empty). `run()` calls this once with
+    # the full multi-platform `rows`, so "absent from source" == absent from the
+    # entire current dataset. Fetch the full active id+hash set for the scan.
     incoming_set = set(incoming_ids)
-    # Only check non-deleted active posts
-    active_ids_in_db = [pid for pid, v in existing.items() if not v["deleted"]]
-    deleted_ids = [pid for pid in active_ids_in_db if pid not in incoming_set]
+    cur.execute(
+        "SELECT post_id, row_hash FROM staging.raw_posts WHERE is_deleted = FALSE"
+    )
+    active_in_db = {r[0]: r[1] for r in cur.fetchall()}
+    deleted_ids = [pid for pid in active_in_db if pid not in incoming_set]
     if deleted_ids:
         cur.execute(
             "UPDATE staging.raw_posts SET is_deleted = TRUE, last_seen_at = NOW() "
@@ -459,7 +468,7 @@ def _upsert_posts_incremental(conn, rows: list[dict], run_id: str) -> ChangeStat
         )
         stats.deleted = len(deleted_ids)
         for pid in deleted_ids:
-            change_log_rows.append((run_id, pid, "DELETED", existing[pid]["hash"], None))
+            change_log_rows.append((run_id, pid, "DELETED", active_in_db[pid], None))
         log.info(f"  Soft-deleted {stats.deleted} posts removed from source.")
 
     # Batch upsert — only NEW + UPDATED rows

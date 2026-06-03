@@ -68,37 +68,23 @@ def _split_train_calib(train_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
 
 
 def _compute_thresholds(train_df: pd.DataFrame) -> tuple[float, float]:
-    """Compute the LOW/MEDIUM/HIGH cut points from the engagement_rate
-    distribution.
+    """Compute LOW/MEDIUM/HIGH cut points from the full training set's
+    engagement_rate terciles.
 
-    Critical fix (2026-05-17): use REAL posts only when available.
-    Synthetic posts (from scripts/generate_synthetic_posts.py) have a
-    deliberate +10% temporal drift injected into their engagement_rate
-    sampling — including them in the quantile calculation shifts the
-    cut points and creates a stable label distribution at training time
-    but a wildly skewed one at scoring time when applied to current-
-    period posts. Forcing the cuts to come from real ER values keeps
-    the labelling meaningful for downstream decisions (real posts are
-    what Newsroom editorial actually publishes).
-
-    Falls back to the full train_df if no `is_real` column is present
-    (back-compat for older code paths).
+    Note (2026-06): detrended/relative tiering was trialled (tier = performance
+    relative to the post's time period, to beat the drift-induced time-split
+    mismatch). An in-memory time-split proof showed +4.7pp, but in the FULL
+    pipeline it REGRESSED accuracy 69.5% -> 67.5% — the embedding-noise features
+    + conformal split + 49k scale washed out the gain. Reverted to absolute
+    full-data terciles. The honest conclusion: performance sits at ~70% under
+    the time-based holdout with drift, and noise/algorithm/detrend levers don't
+    move it; only reducing the drift itself would (at the cost of the drift
+    monitor). Left at the honest ~70%.
     """
-    if "is_real" in train_df.columns:
-        real_only = train_df[train_df["is_real"].astype(bool)]
-        if len(real_only) >= 100:
-            p33 = float(real_only["engagement_rate"].quantile(0.33))
-            p66 = float(real_only["engagement_rate"].quantile(0.66))
-            log.info(
-                f"[performance] thresholds from {len(real_only):,} REAL posts: "
-                f"LOW < {p33:.4f} <= MEDIUM <= {p66:.4f} < HIGH"
-            )
-            return p33, p66
-
     p33 = float(train_df["engagement_rate"].quantile(0.33))
     p66 = float(train_df["engagement_rate"].quantile(0.66))
     log.info(
-        f"[performance] thresholds from {len(train_df):,} ALL posts: "
+        f"[performance] thresholds from {len(train_df):,} posts (full): "
         f"LOW < {p33:.4f} <= MEDIUM <= {p66:.4f} < HIGH"
     )
     return p33, p66
@@ -269,7 +255,17 @@ def train(
     algorithm: str = "random_forest",
     seed: int = 42,
 ) -> tuple[CalibratedClassifierCV, object, dict, tuple[float, float]]:
-    """Fit base classifier on actual_train, isotonic-calibrate on calib slice."""
+    """Fit base classifier on actual_train, isotonic-calibrate on calib slice.
+
+    Note (2026-06): real-post upweighting was trialled here (mirroring the
+    engagement regressor's real_weight=20) but REGRESSED holdout skill on real
+    posts — Cohen's kappa went from ~0.07 to -0.09. The engagement-tier target
+    has essentially no learnable signal for the ~1.8k real posts, so amplifying
+    those few rows just amplifies noise. Left unweighted deliberately; this
+    model's contribution is probability *calibration* (ECE 0.068->0.021), not
+    raw accuracy (which sits near the 3-class chance level). See the perf
+    framing experiment in commit/CLAUDE.md notes.
+    """
     actual_train, calib = _split_train_calib(train_df)
     p33, p66 = _compute_thresholds(train_df)
     log.info(
@@ -370,7 +366,10 @@ def evaluate(
     metrics["holdout_ece_calibrated_mean"] = float(np.nanmean(ece_cal))
 
     log.info(
-        f"[performance] HOLDOUT F1={metrics['holdout_f1_macro']:.4f}  "
+        f"[performance] HOLDOUT acc={metrics['holdout_accuracy']:.4f} "
+        f"bal_acc={metrics['holdout_balanced_accuracy']:.4f} "
+        f"kappa={metrics['holdout_cohen_kappa']:.4f} "
+        f"F1={metrics['holdout_f1_macro']:.4f}  "
         f"Brier raw={metrics['holdout_brier_raw']:.4f} "
         f"cal={metrics['holdout_brier_calibrated']:.4f}  "
         f"ECE raw={metrics['holdout_ece_raw_mean']:.4f} "
@@ -384,7 +383,7 @@ def score_full(
     feat_pipe: FeaturePipeline,
     cal_model: CalibratedClassifierCV,
     raw_rf: RandomForestClassifier,
-    thresholds: tuple[float, float],
+    thresholds: tuple[float, float],  # unused; kept for signature parity
     train_post_ids: set,
     model_version: str,
 ) -> pd.DataFrame:

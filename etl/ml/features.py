@@ -72,6 +72,10 @@ class FeaturePipeline:
     """
 
     # Numeric features derived in-line from date/time columns
+    # (A recency `time_index` feature was trialled 2026-06 to let the model see
+    # the linear drift; it barely moved performance (+0.3pp) but tanked the
+    # regressors — impressions R² 0.74->0.53 — because the future test months
+    # fall beyond the training range and trees can't extrapolate. Reverted.)
     CYCLICAL_NUMERIC = [
         "hour_sin", "hour_cos",
         "month_sin", "month_cos",

@@ -140,7 +140,7 @@ class TestMetrics:
         y_true = np.array([1.0, 2.0, 3.0, 4.0])
         y_pred = np.array([1.1, 2.1, 2.9, 3.9])
         m = regression_metrics(y_true, y_pred, prefix="holdout_")
-        assert set(m.keys()) == {"holdout_n", "holdout_mae", "holdout_rmse", "holdout_mape"}
+        assert set(m.keys()) == {"holdout_n", "holdout_mae", "holdout_rmse", "holdout_mape", "holdout_r2"}
         assert m["holdout_mae"] == pytest.approx(0.1, abs=1e-6)
 
     def test_classification_metrics_keys(self):
