@@ -60,12 +60,37 @@ manual special-casing.
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import networkx as nx
 import pandas as pd
 
 log = logging.getLogger(__name__)
+
+
+# Topic keywords for human-readable community labels. Auto-discovered Louvain
+# communities have no inherent name; labelling by the highest-PageRank member
+# produced confusing names (a whole region cluster called "#monastir"). Instead
+# we name each community by the DOMINANT topic of its members. Generic heuristic
+# (works on real hashtags too); falls back to "Media" for bridge/general tags.
+_TOPIC_KEYWORDS = [
+    ("Tech",     ("tech", "data", "ia", "innov", "digital", "startup", "social")),
+    ("Business", ("business", "finance", "eco", "gestion", "invest", "pme",
+                  "entrepre", "leader", "market")),
+    ("Regions",  ("bizerte", "gab", "kairouan", "monastir", "nabeul", "sfax",
+                  "sousse", "tunis")),
+]
+
+
+def _tag_topic(tag: str) -> str:
+    """Heuristic topic of a hashtag for community labelling."""
+    t = tag.lstrip("#").lower()
+    if t == "tunisie":           # the bridge/hub tag — not a region for naming
+        return "Media"
+    for label, kws in _TOPIC_KEYWORDS:
+        if any(k in t for k in kws):
+            return label
+    return "Media"
 
 
 COOCCURRENCE_SQL = """
@@ -166,10 +191,18 @@ def compute_features(g: nx.Graph) -> pd.DataFrame:
     tag_to_cid: dict[str, int] = {}
     community_size: dict[int, int] = {}
     community_label: dict[int, str] = {}
-    for cid, members in enumerate(communities):
+    _used_labels: set[str] = set()
+    # Process largest communities first so the cleanest topic name wins on ties.
+    for cid, members in sorted(enumerate(communities), key=lambda x: -len(x[1])):
         community_size[cid] = len(members)
-        # Label = the highest-PageRank hashtag in this community.
-        community_label[cid] = max(members, key=lambda t: pagerank.get(t, 0.0))
+        # Label = the DOMINANT topic of the community's members (not an
+        # arbitrary top-PageRank tag, which produced names like "#monastir").
+        topic = Counter(_tag_topic(t) for t in members).most_common(1)[0][0]
+        if topic in _used_labels:  # disambiguate rare topic collisions
+            top_tag = max(members, key=lambda t: pagerank.get(t, 0.0))
+            topic = f"{topic} ({top_tag})"
+        _used_labels.add(topic)
+        community_label[cid] = topic
         for tag in members:
             tag_to_cid[tag] = cid
 

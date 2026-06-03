@@ -18,11 +18,15 @@ import logging
 import numpy as np
 import pandas as pd
 from sklearn.metrics import (
+    accuracy_score,
+    balanced_accuracy_score,
     classification_report,
+    cohen_kappa_score,
     f1_score,
     mean_absolute_error,
     mean_absolute_percentage_error,
     mean_squared_error,
+    r2_score,
 )
 
 log = logging.getLogger(__name__)
@@ -43,6 +47,7 @@ def regression_metrics(
         f"{prefix}mae":  float(mean_absolute_error(y_true, y_pred)),
         f"{prefix}rmse": float(np.sqrt(mean_squared_error(y_true, y_pred))),
         f"{prefix}mape": float(mean_absolute_percentage_error(safe_true, y_pred)),
+        f"{prefix}r2":   float(r2_score(y_true, y_pred)) if len(y_true) > 1 else 0.0,
     }
 
 
@@ -51,13 +56,22 @@ def classification_metrics(
     y_pred: np.ndarray | pd.Series,
     prefix: str = "",
 ) -> dict:
-    """F1-macro + per-class report."""
+    """Accuracy + balanced-accuracy + macro-F1 + Cohen's kappa + per-class report.
+
+    `kappa` corrects accuracy for chance agreement — for a balanced 3-class
+    problem chance accuracy is ~0.33, so raw accuracy alone overstates skill.
+    kappa=0 means no better than chance, 1 means perfect. Report both in the
+    thesis so the headline accuracy is read against the right baseline.
+    """
     y_true = np.asarray(y_true)
     y_pred = np.asarray(y_pred)
     return {
-        f"{prefix}n":            int(len(y_true)),
-        f"{prefix}f1_macro":     float(f1_score(y_true, y_pred, average="macro", zero_division=0)),
-        f"{prefix}report":       classification_report(
+        f"{prefix}n":                 int(len(y_true)),
+        f"{prefix}accuracy":          float(accuracy_score(y_true, y_pred)),
+        f"{prefix}balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
+        f"{prefix}f1_macro":          float(f1_score(y_true, y_pred, average="macro", zero_division=0)),
+        f"{prefix}cohen_kappa":       float(cohen_kappa_score(y_true, y_pred)),
+        f"{prefix}report":            classification_report(
             y_true, y_pred, zero_division=0, output_dict=True
         ),
     }

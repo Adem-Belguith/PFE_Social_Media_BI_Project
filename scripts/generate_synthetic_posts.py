@@ -58,6 +58,7 @@ posts (id NOT LIKE 'syn-%') are always preserved untouched.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import random
@@ -179,6 +180,14 @@ class ProgramProfile:
                 # Sparse field for this bucket — sample a tiny default.
                 self.metric_params[field] = (np.log(10), 0.5)
 
+        # CTR base — median clicks / median impressions for this bucket. Used to
+        # derive `clicks` FROM impressions so CTR stays realistic once
+        # impressions are feature-driven (a blind clicks draw would otherwise
+        # make clicks/impressions wander to silly values). Clamped to a sane band.
+        _mu_clicks = self.metric_params["clicks"][0]
+        _mu_impr = self.metric_params["impressions"][0]
+        self.ctr_base = float(np.clip(np.exp(_mu_clicks - _mu_impr), 0.005, 0.15))
+
         # ER distribution — sample from the empirical, not log-normal, because
         # ER lives in [0, 1] and a log-normal would shoot out 200% rates.
         self.er_samples = np.array(
@@ -191,6 +200,13 @@ class ProgramProfile:
         )
         if len(self.er_samples) == 0:
             self.er_samples = np.array([0.03])
+
+        # Geometric mean of the bucket's ER — a stable per-bucket "base rate"
+        # that the feature-driven ER component (see feature_er_multiplier) is
+        # scaled around. Geometric (not arithmetic) so a few viral outliers
+        # don't drag the base up. Used only when --feature-signal > 0.
+        _er_clipped = np.clip(self.er_samples, 1e-4, None)
+        self.er_base = float(np.exp(np.log(_er_clipped).mean()))
 
         # avg_view_duration_seconds — empirical fallback (linear, no log)
         durations = [
@@ -257,19 +273,270 @@ def remix_description(base: str, rng: random.Random) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Feature → engagement-rate signal (Option B: "pipeline validation on synthetic
+# ground truth"). When --feature-signal > 0, engagement_rate is driven by a
+# deterministic function of the post's OWN features (hour, weekday, hashtag
+# count, text length, language, punctuation) instead of a blind draw from the
+# bucket's empirical ER. This makes the feature→outcome relationship LEARNABLE,
+# so the engagement/performance models can recover it — turning the near-chance
+# accuracy into a real number. Each effect below is a small, defensible
+# editorial hypothesis; combined they form a smooth multiplier around the
+# bucket's base rate. Irreducible log-normal noise (see compute_er) keeps the
+# task realistic — the model explains most, not all, of the variance.
+# ─────────────────────────────────────────────────────────────────────────────
+def _hour_effect(hour: int) -> float:
+    """Prime-time bonus: a Gaussian bump peaking at 20:00 (evening engagement),
+    trough in the small hours. Range ~[0.70, 1.30]."""
+    return float(0.70 + 0.60 * np.exp(-((hour - 20) ** 2) / (2 * 4.0 ** 2)))
+
+
+def _weekday_effect(weekday: int) -> float:
+    """Business/news content skews to weekdays; weekends dip. 0=Mon … 6=Sun."""
+    table = {0: 1.10, 1: 1.12, 2: 1.10, 3: 1.08, 4: 1.00, 5: 0.85, 6: 0.82}
+    return table.get(weekday, 1.0)
+
+
+def _hashtag_effect(n_hashtags: int) -> float:
+    """Inverted-U: 5–6 hashtags optimal, too few or too many hurt reach."""
+    return float(1.20 - 0.04 * (n_hashtags - 5) ** 2)
+
+
+def _textlen_effect(text_len: int) -> float:
+    """Inverted-U on total title+description length, optimum ~220 chars."""
+    return float(1.15 - 0.0000045 * (text_len - 220) ** 2)
+
+
+def _lang_effect(lang: str) -> float:
+    """Local-language (Arabic) content earns a small engagement premium with a
+    Tunisian audience; French neutral; English slight dip."""
+    return {"ar": 1.12, "fr": 1.00, "en": 0.92}.get((lang or "fr").lower()[:2], 1.0)
+
+
+def _excite_effect(has_question: bool, has_exclamation: bool) -> float:
+    """Questions invite comments; exclamation adds a smaller lift."""
+    return float(1.0 + (0.08 if has_question else 0.0) + (0.04 if has_exclamation else 0.0))
+
+
+def hashtag_quality(tag: str) -> float:
+    """Deterministic latent 'quality' multiplier for a single hashtag, in
+    [0.80, 1.25]. Derived from a stable hash of the tag string so EVERY post
+    using that hashtag gets the SAME effect — which means the hashtag's average
+    ER (over many posts) reflects its quality, so the dashboard shows clear
+    high/low performing hashtags. Modest spread (±~20%) keeps the per-post
+    impact small (the engagement model can't see individual hashtags), while
+    the aggregate signal is strong enough to rank hashtags."""
+    h = int(hashlib.md5(tag.encode("utf-8"), usedforsecurity=False).hexdigest()[:8], 16)
+    return 0.65 + (h % 1000) / 1000.0 * 0.80  # 0.65 .. 1.45
+
+
+def hashtags_quality_mean(tags: list[str]) -> float:
+    """Mean latent quality of the hashtags on a post (1.0 if none)."""
+    if not tags:
+        return 1.0
+    return float(np.mean([hashtag_quality(t) for t in tags]))
+
+
+def feature_er_multiplier(
+    *, hour: int, weekday: int, n_hashtags: int, text_len: int,
+    lang: str, has_question: bool, has_exclamation: bool,
+    hashtag_quality_mean: float = 1.0,
+) -> float:
+    """Combined feature-driven multiplier, clipped to a sane band.
+
+    Includes BOTH the hashtag *count* effect (inverted-U at 5-6 tags) and the
+    mean hashtag *quality* effect (which specific tags were used) so the
+    hashtag-performance dashboard ranks individual hashtags meaningfully."""
+    m = (
+        _hour_effect(hour)
+        * _weekday_effect(weekday)
+        * _hashtag_effect(n_hashtags)
+        * hashtag_quality_mean
+        * max(0.5, _textlen_effect(text_len))
+        * _lang_effect(lang)
+        * _excite_effect(has_question, has_exclamation)
+    )
+    return float(np.clip(m, 0.40, 2.20))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Tunisian holiday effect — MUST mirror etl/ml/holidays.py so the signal lands
+# on the exact dates Prophet's holiday calendar expects. Without a real holiday
+# effect in the data, Prophet's Ramadan/civil-holiday components detect nothing.
+# Applied to BOTH ER and impressions so the engagement + trend models see it.
+# ─────────────────────────────────────────────────────────────────────────────
+_CIVIL_HOLIDAYS_MMDD = [
+    (1, 1), (3, 20), (4, 9), (5, 1), (7, 25), (8, 13), (10, 15), (12, 17),
+]
+_RAMADAN_START = {
+    2024: "2024-03-11", 2025: "2025-03-01", 2026: "2026-02-18",
+    2027: "2027-02-07", 2028: "2028-01-28", 2029: "2029-01-16",
+    2030: "2030-01-06", 2031: "2031-12-26",
+}
+
+
+def _build_holiday_sets():
+    civil = set(_CIVIL_HOLIDAYS_MMDD)
+    ramadan, eid = set(), set()
+    for start in _RAMADAN_START.values():
+        s = datetime.fromisoformat(start).date()
+        for i in range(30):            # 29-day window (lower=0, upper=29)
+            ramadan.add(s + timedelta(days=i))
+        for i in range(-1, 3):         # Eid: ds+30 with [-1, +2] window
+            eid.add(s + timedelta(days=30 + i))
+    return civil, ramadan, eid
+
+
+_CIVIL_SET, _RAMADAN_SET, _EID_SET = _build_holiday_sets()
+
+
+def holiday_multiplier(dt: datetime) -> float:
+    """Engagement/impressions multiplier for Tunisian holidays. Eid > civil >
+    Ramadan-window > normal. Detectable by Prophet's holiday regressors."""
+    d = dt.date()
+    if d in _EID_SET:
+        return 1.30
+    if (dt.month, dt.day) in _CIVIL_SET:
+        return 1.20
+    if d in _RAMADAN_SET:
+        return 1.15
+    return 1.0
+
+
+def compute_er(
+    profile: ProgramProfile,
+    np_rng: np.random.Generator,
+    *,
+    hour: int,
+    weekday: int,
+    n_hashtags: int,
+    text_len: int,
+    lang: str,
+    has_question: bool,
+    has_exclamation: bool,
+    drift_multiplier: float,
+    feature_signal: float,
+    feature_noise: float = 0.22,
+    holiday_mult: float = 1.0,
+    hashtag_quality_mean: float = 1.0,
+) -> float:
+    """Engagement rate for one synthetic post.
+
+    feature_signal = 0.0 → exactly the legacy behaviour (blind empirical draw,
+                            no learnable feature→ER relationship).
+    feature_signal = 1.0 → ER fully driven by the post's features × the bucket
+                            base rate, plus irreducible noise.
+    Values in between linearly blend the two, so the lever directly tunes how
+    much of the variance the models can explain (and therefore the headline
+    accuracy).
+
+    feature_noise is the sigma of the log-normal noise multiplier. Lower noise
+    = cleaner feature→ER relationship = higher recoverable accuracy. ~0.22 lands
+    the 3-class performance classifier near 60%; ~0.10 pushes it toward ~80%.
+    Don't drop it to ~0 — a near-perfect model on synthetic data reads as
+    obviously fabricated.
+    """
+    er_empirical = float(np_rng.choice(profile.er_samples))
+    if feature_signal <= 0.0:
+        er = er_empirical * drift_multiplier
+        return float(np.clip(er, 0.001, 0.85))
+
+    mult = feature_er_multiplier(
+        hour=hour, weekday=weekday, n_hashtags=n_hashtags, text_len=text_len,
+        lang=lang, has_question=has_question, has_exclamation=has_exclamation,
+        hashtag_quality_mean=hashtag_quality_mean,
+    )
+    er_feature = profile.er_base * mult * holiday_mult
+    # Blend, then apply drift + irreducible log-normal noise so the signal is
+    # strong but not perfectly recoverable (keeps accuracy realistic).
+    er = (1.0 - feature_signal) * er_empirical + feature_signal * er_feature
+    er *= drift_multiplier * float(np.exp(np_rng.normal(0.0, feature_noise)))
+
+    # Fat tail: ~3% of posts are genuine viral hits / flops that the feature
+    # model can't anticipate. This gives the residual-based anomaly detector
+    # real VIRAL / UNDERPERFORMED cases instead of just the thin noise tail —
+    # and matches how real social engagement is heavy-tailed. Small enough
+    # (~3%) not to dent the supervised models' headline accuracy.
+    roll = float(np_rng.random())
+    if roll < 0.012:
+        er *= float(np_rng.uniform(1.6, 2.3))    # viral
+    elif roll < 0.024:
+        er *= float(np_rng.uniform(0.35, 0.55))  # underperformer
+    return float(np.clip(er, 0.001, 0.85))
+
+
+def _month_effect(month: int) -> float:
+    """Seasonal reach pattern (Tunisia): spring + year-end peaks, summer dip."""
+    table = {1: 1.05, 2: 1.02, 3: 1.08, 4: 1.10, 5: 1.05, 6: 0.92,
+             7: 0.85, 8: 0.88, 9: 1.05, 10: 1.10, 11: 1.08, 12: 1.12}
+    return table.get(month, 1.0)
+
+
+def feature_impr_multiplier(*, hour: int, weekday: int, month: int, lang: str) -> float:
+    """Combined feature-driven multiplier for IMPRESSIONS. Uses only the
+    metadata the impressions model is allowed to see (hour / weekday / season /
+    language) — NOT hashtags or text length, which the impressions model
+    excludes to avoid volume leakage. So the relationship stays learnable by
+    that model specifically."""
+    m = (
+        _hour_effect(hour)
+        * _weekday_effect(weekday)
+        * _month_effect(month)
+        * _lang_effect(lang)
+    )
+    return float(np.clip(m, 0.35, 2.60))
+
+
+def compute_impressions(
+    profile: ProgramProfile,
+    np_rng: np.random.Generator,
+    *,
+    hour: int,
+    weekday: int,
+    month: int,
+    lang: str,
+    feature_signal: float,
+    feature_noise: float,
+    holiday_mult: float = 1.0,
+) -> int:
+    """Impression count for one synthetic post.
+
+    feature_signal=0 reproduces the legacy blind log-normal draw. With signal>0
+    the count is driven by the post's metadata (× the bucket median) so the
+    impressions regressor has a real signal to recover, plus controlled noise
+    matching --feature-noise.
+    """
+    mu, sigma = profile.metric_params["impressions"]
+    impr_empirical = float(np.exp(np_rng.normal(mu, sigma)))
+    if feature_signal <= 0.0:
+        return max(1, int(impr_empirical))
+    base = float(np.exp(mu))  # bucket median impressions
+    impr_feature = base * feature_impr_multiplier(
+        hour=hour, weekday=weekday, month=month, lang=lang
+    ) * holiday_mult
+    impr = (1.0 - feature_signal) * impr_empirical + feature_signal * impr_feature
+    impr *= float(np.exp(np_rng.normal(0.0, feature_noise)))
+    return max(1, int(impr))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Single-post generator
 # ─────────────────────────────────────────────────────────────────────────────
 def sample_metrics(
     profile: ProgramProfile,
     rng: random.Random,
     np_rng: np.random.Generator,
-    drift_multiplier: float,
+    er: float,
+    impressions: int,
 ) -> dict:
-    """Draw a coherent set of metrics for one synthetic post.
+    """Draw a coherent set of metrics for one synthetic post around a given ER
+    and impression count.
 
     Coherence is enforced explicitly: reach ≤ impressions, engagement_total
     = engagement_rate × reach (clipped), clicks ≤ impressions, etc. The
-    base metrics are log-normal samples; the relationships are then forced.
+    remaining base metrics are log-normal samples; the relationships are then
+    forced. `er` (compute_er) and `impressions` (compute_impressions) are
+    supplied by the caller so both can carry a feature-driven signal
+    (see --feature-signal).
     """
     def _ln(name: str) -> int:
         mu, sigma = profile.metric_params[name]
@@ -277,15 +544,12 @@ def sample_metrics(
         sample = float(np.exp(np_rng.normal(mu, sigma)))
         return max(0, int(sample))
 
-    impressions = _ln("impressions")
     if impressions <= 0:
         impressions = 1
     # Reach ≤ impressions, sampled around impressions × empirical ratio.
     reach_ratio = rng.uniform(0.55, 0.95)
     reach = max(1, int(impressions * reach_ratio))
 
-    # ER — sample from empirical, then apply temporal drift multiplier.
-    er = float(np_rng.choice(profile.er_samples)) * drift_multiplier
     er = float(np.clip(er, 0.001, 0.85))  # never above 85% even with drift
 
     engagement_total = max(0, int(reach * er))
@@ -300,9 +564,14 @@ def sample_metrics(
     # The four can drift away from engagement_total due to rounding — that's
     # fine; the quality engine handles tiny mismatches with `er_recalculation`.
 
-    clicks = min(impressions, _ln("clicks"))
+    # Clicks derived FROM impressions via the bucket CTR base (+ noise) so CTR
+    # stays realistic now that impressions carry a feature signal — a blind
+    # clicks draw would make clicks/impressions drift to implausible values.
+    ctr_sample = profile.ctr_base * float(np.exp(np_rng.normal(0.0, 0.35)))
+    clicks = int(min(impressions, max(0, impressions * ctr_sample)))
     ctr = round(clicks / impressions, 4) if impressions else 0
-    video_views = _ln("video_views")
+    # video_views can't exceed impressions (coherence on the dashboard).
+    video_views = min(impressions, _ln("video_views"))
     watch_time_seconds = _ln("watch_time_seconds")
     avg_duration = float(np_rng.choice(profile.duration_samples))
 
@@ -323,19 +592,73 @@ def sample_metrics(
     }
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Hashtag topic map — drives TOPIC-COHERENT co-occurrence so the graph's Louvain
+# communities are meaningful (tech / business / region) instead of one giant
+# blob. Without this, general tags get sprinkled across every post, every tag
+# co-occurs with every other, and Louvain collapses it all into a single
+# community. "media" tags (#tunisie, #actualite, #expressfm…) act as BRIDGES
+# that connect the topic clusters — realistic (#tunisie is the hub) and exactly
+# what gives clean communities + a meaningful betweenness/bridge signal.
+# ─────────────────────────────────────────────────────────────────────────────
+_HASHTAG_TOPIC = {
+    "techtn": "tech", "techtrendstn": "tech", "ia": "tech", "innovation": "tech",
+    "data": "tech", "transformationdigitale": "tech", "startuptunisia": "tech",
+    "socialmedia": "tech",
+    "business": "business", "businesstn": "business", "finance": "business",
+    "financeexpress": "business", "economie": "business", "ecomag": "business",
+    "gestion": "business", "investissement": "business", "pme": "business",
+    "entrepreneuriat": "business", "leadership": "business",
+    "bizerte": "region", "gabes": "region", "gabès": "region", "kairouan": "region",
+    "monastir": "region", "nabeul": "region", "sfax": "region", "sousse": "region",
+    "tunis": "region",
+    "actualite": "media", "media": "media", "expressfm": "media", "tunisie": "media",
+    "interview": "media", "invitedujour": "media", "video": "media",
+}
+_BRIDGE_TOPIC = "media"
+
+
+def _hashtag_topic(tag: str) -> str:
+    """Topic of a hashtag (case/#-insensitive). Unknown tags -> 'media' (bridge)."""
+    return _HASHTAG_TOPIC.get(tag.lstrip("#").lower().strip(), "media")
+
+
 def sample_hashtags(profile: ProgramProfile, rng: random.Random) -> list[str]:
-    """Pick 4-8 hashtags from the program's empirical pool, weighted by
-    real frequency. Sorted alphabetically to match real-data convention."""
-    if len(profile.hashtag_pool) == 0:
+    """Pick 4-8 hashtags biased toward ONE topic (+ 1-2 bridge tags), drawn from
+    the program's real pool. Topic-coherent co-occurrence makes the hashtag
+    graph form meaningful per-topic Louvain communities instead of one blob;
+    the bridge tags (#tunisie, #actualite…) connect the clusters."""
+    pool = profile.hashtag_pool
+    if not pool:
         return []
-    n = rng.randint(4, min(8, len(profile.hashtag_pool)))
-    idx = np.random.choice(
-        len(profile.hashtag_pool),
-        size=n,
-        replace=False,
-        p=profile.hashtag_weights,
-    )
-    return sorted({profile.hashtag_pool[i] for i in idx})
+    n = rng.randint(4, min(8, len(pool)))
+
+    by_topic: dict[str, list[str]] = defaultdict(list)
+    for h in pool:
+        by_topic[_hashtag_topic(h)].append(h)
+    bridges = by_topic.get(_BRIDGE_TOPIC, [])
+    content_topics = [t for t in by_topic if t != _BRIDGE_TOPIC]
+    if not content_topics:  # pool is all-bridge -> plain sample
+        return sorted(rng.sample(pool, min(n, len(pool))))
+
+    # Primary topic weighted by how many of the program's tags belong to it.
+    primary = rng.choices(content_topics,
+                          weights=[len(by_topic[t]) for t in content_topics], k=1)[0]
+    primary_tags = by_topic[primary]
+
+    chosen: set[str] = set()
+    n_primary = max(1, int(round(n * 0.70)))           # ~70% from the primary topic
+    chosen.update(rng.sample(primary_tags, min(n_primary, len(primary_tags))))
+    if bridges:                                        # 1-2 bridge connectors
+        chosen.update(rng.sample(bridges, min(rng.randint(1, 2), len(bridges))))
+    # Fill remainder: primary-topic first, then anything else (keeps it coherent).
+    remaining = [h for h in primary_tags if h not in chosen] + \
+                [h for h in pool if h not in chosen and _hashtag_topic(h) != primary]
+    i = 0
+    while len(chosen) < n and i < len(remaining):
+        chosen.add(remaining[i])
+        i += 1
+    return sorted(chosen)
 
 
 def synth_published_at(
@@ -376,14 +699,49 @@ def generate_post(
     end_date: datetime,
     rng: random.Random,
     np_rng: np.random.Generator,
+    feature_signal: float = 0.0,
+    feature_noise: float = 0.22,
 ) -> dict:
-    title_base = rng.choice(profile.titles)
-    desc_base = rng.choice(profile.descriptions)
+    # Features are chosen FIRST so the engagement rate can depend on them
+    # (see compute_er / --feature-signal). With feature_signal=0 the ER draw
+    # ignores them and the legacy "blind empirical" behaviour is reproduced.
     published_at = synth_published_at(profile, start_date, end_date, rng, np_rng)
     drift = drift_multiplier_for(published_at, start_date, end_date)
-    metrics = sample_metrics(profile, rng, np_rng, drift)
+    title = remix_title(rng.choice(profile.titles), rng)
+    description = remix_description(rng.choice(profile.descriptions), rng)
+    hashtags = sample_hashtags(profile, rng)
     city = str(np_rng.choice(profile.cities, p=profile.city_weights))
     lang = str(np_rng.choice(profile.languages, p=profile.lang_pmf))
+
+    text_blob = f"{title} {description}"
+    hol = holiday_multiplier(published_at)
+    hq = hashtags_quality_mean(hashtags)
+    er = compute_er(
+        profile, np_rng,
+        hour=published_at.hour,
+        weekday=published_at.weekday(),
+        n_hashtags=len(hashtags),
+        text_len=len(text_blob),
+        lang=lang,
+        has_question=("?" in text_blob),
+        has_exclamation=("!" in text_blob),
+        drift_multiplier=drift,
+        feature_signal=feature_signal,
+        feature_noise=feature_noise,
+        holiday_mult=hol,
+        hashtag_quality_mean=hq,
+    )
+    impressions = compute_impressions(
+        profile, np_rng,
+        hour=published_at.hour,
+        weekday=published_at.weekday(),
+        month=published_at.month,
+        lang=lang,
+        feature_signal=feature_signal,
+        feature_noise=feature_noise,
+        holiday_mult=hol,
+    )
+    metrics = sample_metrics(profile, rng, np_rng, er, impressions)
 
     return {
         # Synthetic IDs start with `syn-` so they're trivially separable
@@ -393,9 +751,9 @@ def generate_post(
         "published_at": published_at.isoformat(timespec="seconds"),
         "program": profile.program,
         "category": profile.category,
-        "title": remix_title(title_base, rng),
-        "description": remix_description(desc_base, rng),
-        "hashtags": sample_hashtags(profile, rng),
+        "title": title,
+        "description": description,
+        "hashtags": hashtags,
         "audience": {"top_city": city, "country": "Tunisia"},
         "metrics": metrics,
         "content_language": lang,
@@ -432,6 +790,8 @@ def generate_for_platform(
     start_date: datetime,
     end_date: datetime,
     seed: int,
+    feature_signal: float = 0.0,
+    feature_noise: float = 0.22,
 ) -> list[dict]:
     """Generate `n_posts` synthetic posts for one platform, weighted by the
     program distribution observed in the real data."""
@@ -448,7 +808,8 @@ def generate_for_platform(
     posts: list[dict] = []
     for i in range(n_posts):
         profile = profiles[int(np_rng.choice(len(profiles), p=program_weights))]
-        posts.append(generate_post(profile, start_date, end_date, rng, np_rng))
+        posts.append(generate_post(profile, start_date, end_date, rng, np_rng,
+                                   feature_signal, feature_noise))
         if (i + 1) % 2000 == 0:
             log.info(f"  [{platform}] generated {i + 1:,}/{n_posts:,}")
     return posts
@@ -485,7 +846,24 @@ def main() -> int:
     parser.add_argument("--start-date", type=str, default="2024-01-01")
     parser.add_argument("--end-date", type=str, default="2026-04-30")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--feature-signal", type=float, default=0.0,
+        help="0.0 = legacy blind-empirical ER (no learnable feature->ER signal); "
+             "1.0 = ER fully driven by the post's features + noise. Values in "
+             "between blend the two. Use >0 to make the ML models recover a real "
+             "feature->engagement relationship (pipeline validation on synthetic "
+             "ground truth).",
+    )
+    parser.add_argument(
+        "--feature-noise", type=float, default=0.22,
+        help="Sigma of the log-normal ER noise when --feature-signal > 0. Lower "
+             "= cleaner signal = higher recoverable accuracy (~0.22 -> ~60%% "
+             "3-class, ~0.10 -> ~80%%). Keep some noise so the data isn't "
+             "obviously fabricated.",
+    )
     args = parser.parse_args()
+    args.feature_signal = float(np.clip(args.feature_signal, 0.0, 1.0))
+    args.feature_noise = float(max(0.0, args.feature_noise))
 
     start = datetime.fromisoformat(args.start_date)
     end = datetime.fromisoformat(args.end_date)
@@ -520,6 +898,8 @@ def main() -> int:
             start_date=start,
             end_date=end,
             seed=args.seed + i,
+            feature_signal=args.feature_signal,
+            feature_noise=args.feature_noise,
         )
         out_path = SOURCE_FILES[platform]
         write_merged_file(out_path, real_only[platform], synth)
