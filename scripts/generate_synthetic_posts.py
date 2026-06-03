@@ -624,10 +624,15 @@ def _hashtag_topic(tag: str) -> str:
 
 
 def sample_hashtags(profile: ProgramProfile, rng: random.Random) -> list[str]:
-    """Pick 4-8 hashtags biased toward ONE topic (+ 1-2 bridge tags), drawn from
-    the program's real pool. Topic-coherent co-occurrence makes the hashtag
-    graph form meaningful per-topic Louvain communities instead of one blob;
-    the bridge tags (#tunisie, #actualite…) connect the clusters."""
+    """Pick 4-8 hashtags from a SINGLE topic (tech / business / region / media),
+    drawn from the program's real pool, plus an occasional #tunisie connector.
+
+    Pure single-topic posts make the co-occurrence graph cleanly separable, so
+    Louvain recovers correct per-topic communities (every tag lands in its own
+    topic) instead of bleeding media/bridge tags into the wrong cluster. The
+    sparse #tunisie connector keeps the graph connected and gives it a clear
+    bridge hashtag (high betweenness) without contaminating the clusters.
+    """
     pool = profile.hashtag_pool
     if not pool:
         return []
@@ -636,28 +641,23 @@ def sample_hashtags(profile: ProgramProfile, rng: random.Random) -> list[str]:
     by_topic: dict[str, list[str]] = defaultdict(list)
     for h in pool:
         by_topic[_hashtag_topic(h)].append(h)
-    bridges = by_topic.get(_BRIDGE_TOPIC, [])
-    content_topics = [t for t in by_topic if t != _BRIDGE_TOPIC]
-    if not content_topics:  # pool is all-bridge -> plain sample
+    topics = [t for t in by_topic if by_topic[t]]
+    if not topics:
         return sorted(rng.sample(pool, min(n, len(pool))))
 
     # Primary topic weighted by how many of the program's tags belong to it.
-    primary = rng.choices(content_topics,
-                          weights=[len(by_topic[t]) for t in content_topics], k=1)[0]
+    primary = rng.choices(topics, weights=[len(by_topic[t]) for t in topics], k=1)[0]
     primary_tags = by_topic[primary]
 
-    chosen: set[str] = set()
-    n_primary = max(1, int(round(n * 0.70)))           # ~70% from the primary topic
-    chosen.update(rng.sample(primary_tags, min(n_primary, len(primary_tags))))
-    if bridges:                                        # 1-2 bridge connectors
-        chosen.update(rng.sample(bridges, min(rng.randint(1, 2), len(bridges))))
-    # Fill remainder: primary-topic first, then anything else (keeps it coherent).
-    remaining = [h for h in primary_tags if h not in chosen] + \
-                [h for h in pool if h not in chosen and _hashtag_topic(h) != primary]
-    i = 0
-    while len(chosen) < n and i < len(remaining):
-        chosen.add(remaining[i])
-        i += 1
+    chosen: set[str] = set(rng.sample(primary_tags, min(n, len(primary_tags))))
+
+    # Sparse #tunisie connector (the single hub bridge): ~30% of posts. This is
+    # the ONLY cross-topic edge source — clusters stay pure (every tag co-occurs
+    # only within its topic) while #tunisie earns a high betweenness. No other
+    # content tags are ever mixed across topics.
+    tunisie = [h for h in pool if h.lstrip("#").lower() == "tunisie" and h not in chosen]
+    if tunisie and rng.random() < 0.30:
+        chosen.add(tunisie[0])
     return sorted(chosen)
 
 
