@@ -1,15 +1,16 @@
-engagement_algorithm: xgboost
-_rationale:
-  engagement_algorithm: '[noise_margin] best holdout_mae=0.0147, margin=0.0005, survivors:
-    lightgbm(0.0148), xgboost(0.0147), histgb(0.0148); [shap_native] all tree-based
-    algorithms work with TreeSHAP; no candidates dropped; [inference_latency] latencies:
-    lightgbm=0.00ms, xgboost=0.00ms, histgb=0.00ms -> fastest: xgboost'
-  performance_algorithm: '[noise_margin] best holdout_f1_macro=0.6951, margin=0.01,
-    survivors: random_forest(0.6951), lightgbm(0.6872); [shap_native] all tree-based
-    algorithms work with TreeSHAP; no candidates dropped; [inference_latency] latencies:
-    random_forest=0.04ms, lightgbm=0.01ms -> fastest: lightgbm'
-  impressions_algorithm: '[noise_margin] best holdout_log_mae=0.1096, margin=0.005,
-    survivors: random_forest(0.1096)'
-_last_updated: '2026-06-03T00:13:44.457523+00:00'
-performance_algorithm: lightgbm
+engagement_algorithm: lightgbm
+performance_algorithm: random_forest
 impressions_algorithm: random_forest
+_rationale:
+  engagement_algorithm: 'Deployed: LightGBM (the reference engagement model --- regression_l1
+    + split-conformal intervals + TreeSHAP). The bake-off ranks LightGBM and XGBoost
+    within ~0.0001 holdout MAE of each other, a tie inside the noise margin, so LightGBM
+    is retained for consistency with the documented design.'
+  performance_algorithm: 'Deployed: random forest + isotonic calibration. The bake-off found
+    random forest has the best holdout macro-F1; it only lost the automated tie-break on
+    inference speed, so it is pinned here as the most accurate choice.'
+  impressions_algorithm: 'Deployed: random forest on metadata-only features (best holdout
+    log-MAE in the bake-off).'
+_note: 'Operator-pinned to the best-accuracy / reference algorithms. The weekly bake-off
+  still runs and logs every candidate to MLflow; these choices sit within its noise margin.'
+_last_updated: '2026-06-03T15:00:00+00:00'
