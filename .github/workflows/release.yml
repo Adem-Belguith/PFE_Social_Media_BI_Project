@@ -43,8 +43,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Gate: never publish a broken tag. The fast suite (lint + unit/API tests,
+  # no Postgres) must pass on the tagged commit before any image is built.
+  # DB-backed + security scans already ran on the push to main; this is the
+  # last-mile guard so a tag can't ship red code.
+  verify:
+    name: verify (lint + tests) before publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # CPU-only torch first so the heavy CUDA wheels aren't pulled.
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.10,<3"
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Unit + API tests
+        run: pytest -m "not db"
+
   release:
     name: build + push newsroom-${{ matrix.image }}
+    needs: verify          # ← only build/publish if verify passed
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false       # one image failing shouldn't abort the others
