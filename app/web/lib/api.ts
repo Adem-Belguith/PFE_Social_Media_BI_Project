@@ -216,9 +216,20 @@ export interface GeneratePostRequest {
   program_hint?: string | null;
 }
 
+export interface ChartSpec {
+  title: string;
+  type: "bar" | "line" | "pie";
+  labels: string[];
+  values: number[];
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  // Present only on assistant messages produced by the data agent.
+  charts?: ChartSpec[];
+  queries?: string[];
+  followups?: string[];
 }
 
 export interface ChatRequest {
@@ -229,6 +240,21 @@ export interface ChatRequest {
 
 export interface ChatResponse {
   response: string;
+  queries?: string[];
+  charts?: ChartSpec[];
+  followups?: string[];
+}
+
+export interface ChatStreamMeta {
+  queries?: string[];
+  charts?: ChartSpec[];
+  followups?: string[];
+}
+
+export interface ChatStreamHandlers {
+  onDelta: (text: string) => void;
+  onMeta: (meta: ChatStreamMeta) => void;
+  signal?: AbortSignal;
 }
 
 export const api = {
@@ -312,4 +338,40 @@ export const api = {
       method: "POST",
       body: JSON.stringify(req),
     }),
+
+  // Streaming chat (SSE). Calls onDelta as text arrives, onMeta at the end.
+  // Throws on transport/stream error so the caller can fall back to chat().
+  chatStream: async (req: ChatRequest, h: ChatStreamHandlers): Promise<void> => {
+    const res = await fetch(`${API_URL}/chat/stream`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+      signal: h.signal,
+    });
+    if (!res.ok || !res.body) throw new Error(`stream failed (${res.status})`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const frames = buf.split("\n\n");
+      buf = frames.pop() ?? "";
+      for (const frame of frames) {
+        const line = frame.split("\n").find((l) => l.startsWith("data:"));
+        if (!line) continue;
+        const payload = line.slice(5).trim();
+        if (!payload) continue;
+        const evt = JSON.parse(payload) as
+          | { type: "delta"; text: string }
+          | ({ type: "meta" } & ChatStreamMeta)
+          | { type: "error"; detail: string };
+        if (evt.type === "delta") h.onDelta(evt.text);
+        else if (evt.type === "meta") h.onMeta(evt);
+        else if (evt.type === "error") throw new Error(evt.detail || "stream error");
+      }
+    }
+  },
 };

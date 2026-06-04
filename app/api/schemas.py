@@ -243,5 +243,16 @@ class ChatRequest(BaseModel):
         description="Optional: news articles loaded in the UI to ground the answer",
     )
 
+class ChartSpec(BaseModel):
+    """A chart the assistant chose to draw, rendered by the web client."""
+    title: str
+    type: Literal["bar", "line", "pie"]
+    labels: list[str]
+    values: list[float]
+
 class ChatResponse(BaseModel):
     response: str
+    # Executed SQL (the "how I got this" toggle) and any charts the agent drew.
+    queries: list[str] = Field(default_factory=list)
+    charts: list[ChartSpec] = Field(default_factory=list)
+    followups: list[str] = Field(default_factory=list)

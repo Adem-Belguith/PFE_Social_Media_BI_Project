@@ -259,6 +259,36 @@ def _quality_gate(**ctx):
     log.info("Quality gate passed — ML output state is consistent.")
 
 
+def _refresh_serving_model(**ctx):
+    """Hot-reload the serving API after the run promoted a new @production
+    model, so the website serves it with no manual restart.
+
+    Runs only after quality_gate passes, so we never push an unvalidated
+    model live. Best-effort by design (like drift_monitor): the model is
+    already registered in MLflow regardless, so a transient API hiccup must
+    not fail the data pipeline — it logs loudly and the operator can refresh
+    manually. URL is env-driven (`MODEL_REFRESH_URL`); a blank value disables
+    the call without a code change (mirrors the n8n webhook pattern).
+    """
+    import requests
+
+    url = os.getenv("MODEL_REFRESH_URL", "http://api:8000/refresh-model")
+    if not url:
+        log.info("[refresh_model] MODEL_REFRESH_URL blank — skipping API refresh.")
+        return
+    try:
+        resp = requests.post(url, timeout=60)
+        resp.raise_for_status()
+        log.info(f"[refresh_model] serving API reloaded the @production model "
+                 f"(HTTP {resp.status_code}): {resp.text[:300]}")
+    except Exception as e:
+        log.warning(
+            f"[refresh_model] API refresh FAILED ({e}). The new model IS "
+            f"registered in MLflow, but the serving API was not hot-reloaded — "
+            f"restart the api container or POST {url} manually to go live."
+        )
+
+
 def _notify_success(**ctx):
     """Rich run summary: warehouse counts + ML holdout metrics + active
     algorithms + MLflow tracking URL. Visible at a glance in the task log."""
@@ -460,6 +490,17 @@ with DAG(
         sla=timedelta(minutes=85),
     )
 
+    # Hot-reload the serving API with the freshly-promoted @production model
+    # so the website updates automatically. Best-effort (a few retries, but
+    # never fails the pipeline — the model is registered in MLflow regardless).
+    refresh_serving_model = PythonOperator(
+        task_id="refresh_serving_model",
+        python_callable=_refresh_serving_model,
+        execution_timeout=timedelta(minutes=3),
+        retries=2,
+        retry_delay=timedelta(seconds=20),
+    )
+
     notify_success = PythonOperator(
         task_id="notify_success",
         python_callable=_notify_success,
@@ -479,4 +520,5 @@ with DAG(
     # just-persisted features_post snapshot is available; its WARN-only
     # design means even if it errors, the pipeline keeps going.
     start >> test_db >> extract_load >> transform >> ml_predictions \
-          >> drift_monitor >> quality_gate >> notify_success >> end
+          >> drift_monitor >> quality_gate >> refresh_serving_model \
+          >> notify_success >> end

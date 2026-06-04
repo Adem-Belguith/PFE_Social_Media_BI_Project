@@ -34,6 +34,76 @@ def get_conn():
         raise
 
 
+def get_readonly_conn():
+    """Return a connection as a dedicated *read-only* role when one is
+    configured, else fall back to the primary connection.
+
+    Used by the chat data agent's SQL tool so the queries it runs are
+    physically incapable of writing — defense-in-depth on top of the
+    per-statement ``SET TRANSACTION READ ONLY`` guard.
+
+    Activated by setting ``PG_READONLY_USER`` (+ ``PG_READONLY_PASSWORD``).
+    Unset = no behaviour change (the agent keeps using ``get_conn()``). If the
+    role exists in env but the connection fails, falls back to the primary so
+    the assistant degrades to "still works, slightly less hardened" rather
+    than breaking.
+    """
+    ro_user = os.getenv("PG_READONLY_USER")
+    if not ro_user:
+        return get_conn()
+    kwargs = pg_kwargs()
+    kwargs["user"] = ro_user
+    kwargs["password"] = os.getenv("PG_READONLY_PASSWORD", "")
+    try:
+        conn = psycopg2.connect(**kwargs)
+        conn.autocommit = False
+        return conn
+    except psycopg2.OperationalError as e:
+        log.warning(
+            f"read-only role '{ro_user}' connect failed ({e}); "
+            f"falling back to primary connection"
+        )
+        return get_conn()
+
+
+def ensure_readonly_role() -> None:
+    """Best-effort, idempotent creation of the read-only role + SELECT grants
+    on the analytics schemas. No-op unless both ``PG_READONLY_USER`` and
+    ``PG_READONLY_PASSWORD`` are set. Requires the primary user to be able to
+    create roles; any failure is swallowed (logged) so startup never breaks.
+    """
+    user = os.getenv("PG_READONLY_USER")
+    pw = os.getenv("PG_READONLY_PASSWORD")
+    if not (user and pw):
+        return
+    # Role/identifier names can't be parameterised; they come from trusted
+    # server-side env (operator-controlled), not user input.
+    ident = '"' + user.replace('"', '""') + '"'
+    try:
+        conn = get_conn()
+        conn.autocommit = True
+        kwargs = pg_kwargs()
+        dbname = kwargs["dbname"]
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (user,))
+        if cur.fetchone() is None:
+            cur.execute(f"CREATE ROLE {ident} LOGIN PASSWORD %s", (pw,))
+            log.info(f"created read-only role {user!r}")
+        cur.execute(f'GRANT CONNECT ON DATABASE "{dbname}" TO {ident}')
+        for schema in ("warehouse", "staging"):
+            cur.execute(f"GRANT USAGE ON SCHEMA {schema} TO {ident}")
+            cur.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO {ident}")
+            cur.execute(
+                f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} "
+                f"GRANT SELECT ON TABLES TO {ident}"
+            )
+        cur.close()
+        conn.close()
+        log.info(f"read-only role {user!r} grants ensured on warehouse + staging")
+    except Exception as e:  # noqa: BLE001 — never fail startup over hardening
+        log.warning(f"ensure_readonly_role skipped ({e})")
+
+
 def test_connection() -> bool:
     """Return True if the database is reachable, False otherwise."""
     try:
