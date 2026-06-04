@@ -104,6 +104,14 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         log.exception(f"[startup] auth schema setup failed: {exc}")
 
+    # Best-effort: ensure the dedicated read-only role the chat data agent uses
+    # for its SQL tool (no-op unless PG_READONLY_USER/PASSWORD are set).
+    try:
+        from etl.db import ensure_readonly_role
+        ensure_readonly_role()
+    except Exception as exc:
+        log.warning(f"[startup] read-only role ensure skipped: {exc}")
+
     log.info("[startup] loading engagement @production from MLflow")
     bundle = inference.load_production()
     if bundle is None:
@@ -453,6 +461,7 @@ def chat_endpoint(req: ChatRequest) -> ChatResponse:
     (2) loaded news articles. Answers questions like "which program
     fits this article?" or "what's our best LinkedIn slot?".
     """
+    from .ai import data_agent
     from .ai.context import get_context
     from .ai.gemini_client import generate
     from .ai.prompts import build_chat_prompt
@@ -466,24 +475,93 @@ def chat_endpoint(req: ChatRequest) -> ChatResponse:
             detail=f"Failed to load Newsroom context: {exc}",
         ) from exc
 
-    prompt = build_chat_prompt(
-        context=context,
-        user_message=req.message,
-        history=[m.model_dump() for m in req.history],
-        articles=req.articles,
-    )
+    history = [m.model_dump() for m in req.history]
+    agent_queries: list[str] = []
+    agent_charts: list = []
+    agent_followups: list[str] = []
+
+    # Primary path: agentic data assistant — Gemini can run safe, read-only SQL
+    # against the warehouse, draw charts, find similar posts, and score drafts
+    # (function calling) to answer ANY question, not just the fixed snapshot.
+    # Falls back to the snapshot-only prompt if the tool-calling path errors
+    # (SDK/transient issues), so chat never hard-fails on the new capability.
     try:
-        response = generate(prompt, temperature=0.6)
+        result = data_agent.answer(
+            context_block=context.to_prompt_block(),
+            user_message=req.message,
+            history=history,
+            articles=req.articles,
+        )
+        response = result.text
+        agent_queries = result.queries
+        agent_charts = result.charts
+        agent_followups = result.followups
         metrics.record_gemini_call("chat", "success")
-    except RuntimeError as exc:
+    except RuntimeError as exc:  # GOOGLE_API_KEY missing — no point falling back
         metrics.record_gemini_call("chat", "api_key_missing")
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except Exception as exc:
-        metrics.record_gemini_call("chat", "upstream_error")
-        log.exception("[chat] Gemini call failed")
-        raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
+    except Exception as agent_exc:
+        log.warning(f"[chat] data-agent path failed ({agent_exc}); "
+                    f"falling back to snapshot prompt")
+        prompt = build_chat_prompt(
+            context=context, user_message=req.message,
+            history=history, articles=req.articles,
+        )
+        try:
+            response = generate(prompt, temperature=0.6)
+            metrics.record_gemini_call("chat", "success")
+        except RuntimeError as exc:
+            metrics.record_gemini_call("chat", "api_key_missing")
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except Exception as exc:
+            metrics.record_gemini_call("chat", "upstream_error")
+            log.exception("[chat] Gemini call failed")
+            raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
 
-    return ChatResponse(response=response)
+    return ChatResponse(response=response, queries=agent_queries,
+                        charts=agent_charts, followups=agent_followups)
+
+
+@app.post("/chat/stream")
+def chat_stream_endpoint(req: ChatRequest):
+    """Streaming variant of /chat (Server-Sent Events). Emits incremental
+    answer text, then a final `meta` event with queries + charts + followups.
+    The client falls back to /chat if the stream errors."""
+    import json as _json
+
+    from fastapi.responses import StreamingResponse
+
+    from .ai import data_agent
+    from .ai.context import get_context
+
+    try:
+        context_block = get_context().to_prompt_block()
+    except Exception as exc:
+        raise HTTPException(status_code=500,
+                            detail=f"Failed to load context: {exc}") from exc
+
+    history = [m.model_dump() for m in req.history]
+
+    def event_gen():
+        try:
+            for evt in data_agent.answer_stream(
+                context_block=context_block,
+                user_message=req.message,
+                history=history,
+                articles=req.articles,
+            ):
+                yield f"data: {_json.dumps(evt)}\n\n"
+            metrics.record_gemini_call("chat", "success")
+        except Exception as exc:  # noqa: BLE001 — stream is already 200; signal via event
+            metrics.record_gemini_call("chat", "upstream_error")
+            log.warning(f"[chat/stream] failed: {exc}")
+            yield f"data: {_json.dumps({'type': 'error', 'detail': str(exc)[:300]})}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/")
