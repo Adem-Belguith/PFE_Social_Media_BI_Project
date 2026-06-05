@@ -1,0 +1,70 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# docker-compose.tunnel.yml — expose the local stack on a FREE public URL
+# ─────────────────────────────────────────────────────────────────────────────
+# Lets anyone on the internet test the app without a paid server. Compute stays
+# on your machine; a Cloudflare *quick tunnel* provides free public ingress
+# (a https://<random>.trycloudflare.com URL — no account, no domain).
+#
+# Design: ONE public hostname. Caddy routes /api/* to the API and everything
+# else to the web app, so the browser is same-origin (no CORS, cookies work),
+# and the web is built with a RELATIVE api base (/api) so the ephemeral tunnel
+# URL never needs to be baked in.
+#
+# Usage:   .\start.ps1 -Tunnel        (recommended)
+# Manual:
+#   docker compose -f docker-compose.yml -f docker-compose.tunnel.yml build web
+#   docker compose -f docker-compose.yml -f docker-compose.tunnel.yml up -d \
+#       expressfm-db mlflow api web caddy cloudflared
+#   docker compose -f docker-compose.yml -f docker-compose.tunnel.yml logs cloudflared
+#       # -> grab the https://<random>.trycloudflare.com URL
+#
+# Note: a Cloudflare quick-tunnel URL changes each restart and isn't meant for
+# production traffic — perfect for "send a link so people can try it" demos.
+# For a STABLE custom hostname, create a named tunnel (free Cloudflare account
+# + a domain) and replace the cloudflared command with `tunnel run` + a token.
+# ─────────────────────────────────────────────────────────────────────────────
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        # Relative base: browser calls <public-url>/api/... — Caddy strips /api
+        # and forwards to the API. Works for ANY hostname the tunnel assigns.
+        NEXT_PUBLIC_API_URL: /api
+        # Captcha off for the public demo: a reCAPTCHA site key is domain-locked
+        # and the tunnel hostname is random, so leave it blank to keep
+        # signup/login working for testers.
+        NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ""
+    image: expressfm-web:tunnel
+    # No host port — only reachable through Caddy / the tunnel.
+    ports: !reset []
+
+  api:
+    # Use the published image (no local rebuild of the heavy ML image).
+    image: ghcr.io/adem-belguith/expressfm-api:latest
+    environment:
+      # Browser <-> Cloudflare is HTTPS, so mark the session cookie Secure.
+      COOKIE_SECURE: "true"
+      # Match the captcha-off web build.
+      RECAPTCHA_SECRET: ""
+
+  # Single-origin reverse proxy (config in ./Caddyfile).
+  caddy:
+    image: caddy:2
+    depends_on:
+      - api
+      - web
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "8088:80"   # local check of the routed app: http://localhost:8088
+    restart: unless-stopped
+
+  # Free public ingress. Quick tunnel — prints the https URL in its logs.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://caddy:80
+    depends_on:
+      - caddy
+    restart: unless-stopped
