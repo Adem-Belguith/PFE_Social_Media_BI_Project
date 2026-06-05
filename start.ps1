@@ -20,6 +20,7 @@
 param(
     [switch]$Full,
     [switch]$Build,
+    [switch]$Tunnel,
     [switch]$Down
 )
 
@@ -38,10 +39,71 @@ if (-not $Build) { $composeArgs += @("-f", "docker-compose.ghcr.yml") }
 $lean = @("newsroom-db", "mlflow", "api", "web")
 $services = if ($Full) { @() } else { $lean }   # empty = all services
 
+# Tunnel mode uses its own overlay (web rebuilt with a relative /api base,
+# plus Caddy + cloudflared). Defined here so -Down can target it too.
+$tunnelArgs = @("-f", "docker-compose.yml", "-f", "docker-compose.tunnel.yml")
+
 # --- stop and exit ----------------------------------------------------------
 if ($Down) {
+    $dargs = if ($Tunnel) { $tunnelArgs } else { $composeArgs }
     Write-Host "Stopping the stack (data is kept)..." -ForegroundColor Cyan
-    docker compose @composeArgs down
+    docker compose @dargs down
+    exit 0
+}
+
+# --- free public URL via Cloudflare quick tunnel ----------------------------
+if ($Tunnel) {
+    docker info *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Docker is not running. Start Docker Desktop and retry." -ForegroundColor Red
+        exit 1
+    }
+    if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+
+    Write-Host "Building the web image with a relative API path (/api)..." -ForegroundColor Cyan
+    docker compose @tunnelArgs build web
+    if ($LASTEXITCODE -ne 0) { Write-Host "web build failed." -ForegroundColor Red; exit 1 }
+
+    Write-Host "Pulling the API image..." -ForegroundColor Cyan
+    docker compose @tunnelArgs pull api
+
+    Write-Host "Starting stack + Caddy + Cloudflare tunnel..." -ForegroundColor Cyan
+    docker compose @tunnelArgs up -d newsroom-db mlflow api web caddy cloudflared
+    if ($LASTEXITCODE -ne 0) { Write-Host "Failed to start. See: docker compose logs" -ForegroundColor Red; exit 1 }
+
+    Write-Host -NoNewline "Waiting for the API"
+    for ($i = 0; $i -lt 48; $i++) {
+        $h = curl.exe -s --max-time 5 http://localhost:8001/health 2>$null
+        if ($h -match '"status":"healthy"') { break }
+        Write-Host -NoNewline "."; Start-Sleep 5
+    }
+    Write-Host ""
+
+    Write-Host -NoNewline "Waiting for the public URL"
+    $pub = $null
+    for ($i = 0; $i -lt 24; $i++) {
+        $logs = docker compose @tunnelArgs logs cloudflared 2>$null
+        $m = [regex]::Match(($logs -join "`n"), 'https://[a-z0-9-]+\.trycloudflare\.com')
+        if ($m.Success) { $pub = $m.Value; break }
+        Write-Host -NoNewline "."; Start-Sleep 5
+    }
+    Write-Host ""
+
+    Write-Host ""
+    Write-Host "==================================================" -ForegroundColor Green
+    if ($pub) {
+        Write-Host " PUBLIC URL (share this to let people test):" -ForegroundColor Green
+        Write-Host "   $pub" -ForegroundColor Green
+    } else {
+        Write-Host " Tunnel is starting but no URL yet. Check:" -ForegroundColor Yellow
+        Write-Host "   docker compose -f docker-compose.yml -f docker-compose.tunnel.yml logs cloudflared" -ForegroundColor Yellow
+    }
+    Write-Host "==================================================" -ForegroundColor Green
+    Write-Host "  Local check (same routing): http://localhost:8088"
+    Write-Host "  The URL is valid while this stays running."
+    Write-Host "  A quick-tunnel URL changes each restart (free, no account)."
+    Write-Host "  Stop with:  .\start.ps1 -Tunnel -Down"
+    Write-Host ""
     exit 0
 }
 

@@ -1,0 +1,28 @@
+# Caddyfile — single-origin reverse proxy for the public (tunnel) demo.
+#
+# Everything is served under ONE hostname so the browser is same-origin
+# (no CORS, session cookies just work):
+#   /api/*  ->  strip the /api prefix, forward to the API  (api:8000)
+#   /*      ->  the Next.js web app                          (web:3000)
+#
+# The web bundle is built with NEXT_PUBLIC_API_URL=/api (relative), so it
+# calls <public-url>/api/... regardless of what hostname the tunnel hands out.
+#
+# :80 only — TLS is terminated by Cloudflare at the tunnel edge.
+:80 {
+	encode gzip
+
+	# API: /api/score -> /score on the api service. handle_path strips /api.
+	handle_path /api/* {
+		reverse_proxy api:8000 {
+			# Disable response buffering so Server-Sent Events (the chat
+			# stream) flush through immediately instead of being held.
+			flush_interval -1
+		}
+	}
+
+	# Everything else is the web app.
+	handle {
+		reverse_proxy web:3000
+	}
+}
