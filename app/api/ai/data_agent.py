@@ -151,8 +151,9 @@ ML (each has model_version; for the latest only, filter
   warehouse.ml_model_runs(model_name, model_version, trained_at, holdout_metrics
     (JSONB), train_metrics (JSONB), params (JSONB))
 
-staging.raw_posts(post_id, title, description, hashtags ... , is_deleted)
-  -- raw text; join on post_id when you need a post's title/text.
+Query ONLY the curated warehouse.* tables (the single source of truth). The raw
+staging/ETL layer is NOT for analysis — its numbers are un-cleaned and will not
+match the warehouse.
 """
 
 METRICS_LAYER = """\
@@ -270,7 +271,7 @@ def _introspect_schema_block() -> str:
             """
             SELECT table_schema, table_name, column_name, data_type
             FROM information_schema.columns
-            WHERE table_schema IN ('warehouse', 'staging')
+            WHERE table_schema = 'warehouse'
             ORDER BY table_schema, table_name, ordinal_position
             """
         )
@@ -362,6 +363,9 @@ Rules:
   invent formulas, average sub-group rates, or read observed engagement from the
   ml_* prediction tables.
 - Present engagement/CTR as percentages; round to 2 decimals.
+- Query ONLY the curated warehouse.* tables (the single source of truth). Never
+  use the raw staging / ETL layer for analysis — its numbers are un-cleaned and
+  will not match the warehouse or the dashboard.
 - ML tables (names containing ml_) keep every model generation. For the latest
   model only, filter model_version = (SELECT MAX(model_version) FROM that table).
 - If unsure of the EXACT spelling of a category value (a programme, city,
