@@ -156,19 +156,30 @@ staging.raw_posts(post_id, title, description, hashtags ... , is_deleted)
 """
 
 METRICS_LAYER = """\
-# Metric definitions (use these EXACTLY — do not invent formulas)
+# Metric definitions (use these EXACTLY and CONSISTENTLY — never vary the formula)
 
-- engagement rate (ER), per post:
+All ENGAGEMENT figures come from warehouse.fact_post_metrics (observed data).
+Do NOT use the ml_* prediction tables for questions about ACTUAL / observed
+engagement — they hold model outputs (predicted / holdout), not ground truth.
+Use ml_engagement_predictions / ml_trend_forecast ONLY when the user explicitly
+asks about a prediction or forecast.
+
+- engagement rate (ER) of a SINGLE post:
       engagement_total::float / NULLIF(reach, 0)
-- average engagement rate over a group:
-      AVG(engagement_total::float / NULLIF(reach, 0))     -- per-post mean
-- click-through rate (CTR), per post:
-      clicks::float / NULLIF(impressions, 0)
-- "best slot": group by (platform, day_of_week, published_hour), require
-      COUNT(*) >= 3, order by average ER.
+- AVERAGE engagement rate of ANY group (a platform, programme, day, slot, or
+  the whole dataset) — ALWAYS this reach-weighted aggregate, computed in ONE
+  GROUP BY directly over fact_post_metrics:
+      SUM(engagement_total)::float / NULLIF(SUM(reach), 0)
+  NEVER use AVG(per-post ratio), and NEVER average sub-group rates (e.g. do not
+  average per-platform ERs to get a programme's ER). The SAME group must return
+  the SAME number in every query, so related answers always agree.
+- click-through rate (CTR) of a group:
+      SUM(clicks)::float / NULLIF(SUM(impressions), 0)
+- "best slot": ONE GROUP BY (platform, day_of_week, published_hour), require
+      COUNT(*) >= 3, order by the aggregate ER above.
 - viral / underperforming posts: warehouse.ml_anomaly_flags.anomaly_category.
-- predicted engagement / tiers: ml_engagement_predictions /
-      ml_performance_labels (latest model_version only).
+- predictions / forecasts only: ml_engagement_predictions / ml_trend_forecast
+  (latest model_version only).
 ER is a fraction in [0,1]; multiply by 100 to present it as a percentage.
 fact_post_metrics already excludes soft-deleted posts.
 """
@@ -182,12 +193,20 @@ SQL: SELECT program, COUNT(*) FROM warehouse.ml_anomaly_flags
        AND model_version = (SELECT MAX(model_version) FROM warehouse.ml_anomaly_flags)
      GROUP BY program ORDER BY 2 DESC;
 
-Q: Average engagement rate by platform.
+Q: Average engagement rate by platform.  (reach-weighted, ONE group by)
 SQL: SELECT p.platform_name,
-            AVG(f.engagement_total::float / NULLIF(f.reach, 0)) AS avg_er
+            SUM(f.engagement_total)::float / NULLIF(SUM(f.reach), 0) AS avg_er
      FROM warehouse.fact_post_metrics f
      JOIN warehouse.dim_platform p USING (platform_id)
      GROUP BY 1 ORDER BY 2 DESC;
+
+Q: Which programme has the highest engagement rate?  (same formula, must agree
+   with that programme's "average ER" if asked separately)
+SQL: SELECT pr.program_name,
+            SUM(f.engagement_total)::float / NULLIF(SUM(f.reach), 0) AS avg_er
+     FROM warehouse.fact_post_metrics f
+     JOIN warehouse.dim_program pr USING (program_id)
+     GROUP BY 1 ORDER BY 2 DESC LIMIT 1;
 
 Q: (unsure of the exact value) How does the "Eco" show do?
 SQL: SELECT DISTINCT program_name FROM warehouse.dim_program
@@ -316,10 +335,19 @@ ANY question about the analytics precisely:
   post X perform like that".
 
 Rules:
-- Ground every number in a tool result or the provided context. NEVER fabricate
-  figures. If the data genuinely can't answer, say so plainly.
-- Present engagement/CTR as percentages; round sensibly. Use the metric
-  definitions below exactly — do not invent formulas.
+- Every figure you report MUST be the EXACT value returned by a
+  run_warehouse_query result for THIS message — never estimate, adjust, or blend
+  in numbers from the context snapshot or the news articles (those are for
+  qualitative/editorial context only). If you state a metric, run the query and
+  quote its number verbatim (rounded to 2 decimals). If the data genuinely can't
+  answer, say so plainly — never fabricate.
+- CONSISTENCY: the same metric for the same group must give the same number
+  every time. Use the metric definitions below EXACTLY (e.g. average ER is always
+  SUM(engagement_total)/SUM(reach) over fact_post_metrics) so that, for example,
+  "which programme is highest" and "programme X's average ER" agree. Do not
+  invent formulas, average sub-group rates, or read observed engagement from the
+  ml_* prediction tables.
+- Present engagement/CTR as percentages; round to 2 decimals.
 - ML tables (names containing ml_) keep every model generation. For the latest
   model only, filter model_version = (SELECT MAX(model_version) FROM that table).
 - If unsure of the EXACT spelling of a category value (a programme, city,
