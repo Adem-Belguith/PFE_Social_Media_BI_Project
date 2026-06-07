@@ -281,23 +281,6 @@ function MessageBubble({
               {message.charts?.map((c, i) => (
                 <ChartView key={i} chart={c} />
               ))}
-              {message.queries && message.queries.length > 0 && (
-                <details className="mt-2 text-xs">
-                  <summary className="cursor-pointer text-muted-foreground hover:text-ey-black select-none">
-                    How I got this ({message.queries.length} quer{message.queries.length === 1 ? "y" : "ies"})
-                  </summary>
-                  <div className="mt-2 space-y-2">
-                    {message.queries.map((q, i) => (
-                      <pre
-                        key={i}
-                        className="overflow-x-auto rounded bg-ey-grey-100 p-2 text-[11px] leading-snug text-ey-black"
-                      >
-                        {q}
-                      </pre>
-                    ))}
-                  </div>
-                </details>
-              )}
             </>
           )}
         </div>

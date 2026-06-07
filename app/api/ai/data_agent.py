@@ -211,6 +211,17 @@ SQL: SELECT pr.program_name,
 Q: (unsure of the exact value) How does the "Eco" show do?
 SQL: SELECT DISTINCT program_name FROM warehouse.dim_program
      WHERE program_name ILIKE '%eco%';   -- find the real name first, then query it
+
+Q: Average engagement rate over the last 30 days.  (dim_date is seeded
+   2020-2030, so anchor "recent" to the latest POST date, never CURRENT_DATE)
+SQL: SELECT SUM(f.engagement_total)::float / NULLIF(SUM(f.reach), 0) AS avg_er
+     FROM warehouse.fact_post_metrics f
+     JOIN warehouse.dim_date d USING (date_id)
+     WHERE d.full_date > (
+         SELECT MAX(dd.full_date)
+         FROM warehouse.fact_post_metrics ff
+         JOIN warehouse.dim_date dd USING (date_id)
+     ) - INTERVAL '30 days';
 """
 
 # Identifier name + type rendering for the introspected schema.
@@ -335,12 +346,15 @@ ANY question about the analytics precisely:
   post X perform like that".
 
 Rules:
-- Every figure you report MUST be the EXACT value returned by a
-  run_warehouse_query result for THIS message — never estimate, adjust, or blend
-  in numbers from the context snapshot or the news articles (those are for
-  qualitative/editorial context only). If you state a metric, run the query and
-  quote its number verbatim (rounded to 2 decimals). If the data genuinely can't
-  answer, say so plainly — never fabricate.
+- ACCURACY IS MANDATORY — this is an analytics tool, precision matters more than
+  speed. You may state a number ONLY if it came from a run_warehouse_query
+  result in THIS message. If you have not yet run a query, you MUST run one
+  before giving ANY figure. NEVER take numbers from the context snapshot, the
+  news, earlier turns, or your own memory; NEVER estimate, infer, or "fill in" a
+  value; NEVER recompute a result in your head. Copy each number from the query
+  output verbatim (presented to 2 decimals). If a query genuinely cannot answer
+  the question, say so plainly — do not guess. A wrong number is far worse than
+  "I couldn't determine that from the data."
 - CONSISTENCY: the same metric for the same group must give the same number
   every time. Use the metric definitions below EXACTLY (e.g. average ER is always
   SUM(engagement_total)/SUM(reach) over fact_post_metrics) so that, for example,
@@ -669,7 +683,7 @@ def _generate_with_tools(contents: str, system_instruction: str, tools: list,
 
 
 def answer(*, context_block: str, user_message: str, history: list[dict],
-           articles: list[dict], temperature: float = 0.4) -> AgentResult:
+           articles: list[dict], temperature: float = 0.0) -> AgentResult:
     """Answer a chat message as a data analyst with live warehouse access.
 
     `context_block` is the cached snapshot (context.to_prompt_block()); it
@@ -728,7 +742,7 @@ def _stream_with_tools(contents: str, system_instruction: str, tools: list,
 
 
 def answer_stream(*, context_block: str, user_message: str, history: list[dict],
-                  articles: list[dict], temperature: float = 0.4):
+                  articles: list[dict], temperature: float = 0.0):
     """Streaming variant of answer(). Yields dict events:
         {"type": "delta", "text": ...}  — incremental answer text
         {"type": "meta",  "queries": [...], "charts": [...], "followups": [...]}
