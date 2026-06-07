@@ -90,7 +90,9 @@ def ensure_readonly_role() -> None:
             cur.execute(f"CREATE ROLE {ident} LOGIN PASSWORD %s", (pw,))
             log.info(f"created read-only role {user!r}")
         cur.execute(f'GRANT CONNECT ON DATABASE "{dbname}" TO {ident}')
-        for schema in ("warehouse", "staging"):
+        # The chat agent is an analytics tool — grant SELECT on the curated
+        # warehouse only, NOT the raw staging/ETL layer.
+        for schema in ("warehouse",):
             cur.execute(f"GRANT USAGE ON SCHEMA {schema} TO {ident}")
             cur.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO {ident}")
             cur.execute(
