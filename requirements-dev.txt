@@ -12,7 +12,7 @@ pytest-cov>=6,<8
 
 # ── Lint / format ─────────────────────────────────────────────────────────────
 # Pinned to match the version the CI `lint` job has always used.
-ruff==0.8.4
+ruff==0.15.16
 
 # ── Security scanning ─────────────────────────────────────────────────────────
 # pip-audit  — dependency vulnerability scan (OWASP Dependency-Check equivalent
