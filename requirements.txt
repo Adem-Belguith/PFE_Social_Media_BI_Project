@@ -51,7 +51,7 @@ torch>=2.10,<3
 # that misidentifies XLM-R's SentencePiece tokenizer files as tiktoken format
 # and crashes when loading cardiffnlp/twitter-xlm-roberta-base-sentiment.
 # 4.57.x is the last 4.x line; works cleanly with sentence-transformers 5.x.
-transformers>=4.46,<5
+transformers>=5.12.1,<6
 sentence-transformers==5.5.0
 # Required by XLM-R (and other XLM-class) tokenizers — canonical SentencePiece
 # loader, the slow-tokenizer path in transformers 4.x uses this directly.
