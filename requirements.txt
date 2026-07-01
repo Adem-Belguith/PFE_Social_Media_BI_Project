@@ -84,7 +84,13 @@ pydantic==2.13.4
 # Next.js front-end (and any HTTP client) can score draft posts. uvicorn
 # is the ASGI server; httpx is the test-time HTTP client used by FastAPI's
 # TestClient — pulled in once so we don't double-pin in dev requirements.
-fastapi>=0.115,<1
+# Pinned: fastapi/starlette >0.136/>0.52 introduced an `_IncludedRouter`
+# routing change that breaks `app.include_router()` (every /auth/* route 500s
+# with "'_IncludedRouter' object has no attribute 'path'"). These exact pins
+# are the versions the serving image is proven to run on; unpin once upstream
+# ships a fix. (Caught by tests/test_api_smoke.py::TestAuthGating in CI.)
+fastapi==0.136.1
+starlette==0.52.1
 uvicorn[standard]>=0.32,<1
 httpx>=0.27,<1
 # Prometheus instrumentation — exposes /metrics on the FastAPI app with
