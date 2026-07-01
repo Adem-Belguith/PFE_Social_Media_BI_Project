@@ -3,7 +3,7 @@
 # Contains: Apache Airflow 2.9.2 + ETL Code + All Dependencies
 # ─────────────────────────────────────────────────────────────────────────────
 
-FROM apache/airflow:2.9.2
+FROM apache/airflow:2.11.2
 
 # ── Install system dependencies ────────────────────────────────────────────
 # libgomp1 = GNU OpenMP runtime. Required by lightgbm AND xgboost native
