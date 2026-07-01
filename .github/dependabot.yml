@@ -17,6 +17,13 @@ updates:
       # through individually so they're easy to prioritise.
       python-minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # fastapi/starlette are pinned in requirements.txt to 0.136.1 / 0.52.1 —
+      # newer releases introduced an `_IncludedRouter` routing change that
+      # breaks `app.include_router()` (auth routes 500 in CI). Hold the pin
+      # until upstream fixes it; don't let Dependabot bump past it.
+      - dependency-name: "fastapi"
+      - dependency-name: "starlette"
     labels: ["dependencies", "python"]
 
   # ── Node (npm) — Next.js web app ──────────────────────────────────────────
