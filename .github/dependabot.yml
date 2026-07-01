@@ -2,6 +2,11 @@
 # Complements the CI `security` job: pip-audit/Trivy *report* vulnerabilities,
 # Dependabot *opens the PR that fixes them*. Grouped + capped so the repo
 # isn't flooded with one PR per package every week.
+#
+# Policy: minor/patch bumps only. Major-version bumps (semver-major) are
+# ignored across every ecosystem — those are breaking (e.g. airflow 2->3,
+# tailwind 3->4, node 20->26) and must be merged deliberately by a human,
+# not auto-proposed. This keeps the PR queue small and green.
 
 version: 2
 updates:
@@ -11,7 +16,7 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
     groups:
       # Bundle routine version bumps into one PR; security fixes still come
       # through individually so they're easy to prioritise.
@@ -24,6 +29,9 @@ updates:
       # until upstream fixes it; don't let Dependabot bump past it.
       - dependency-name: "fastapi"
       - dependency-name: "starlette"
+      # No breaking major-version bumps — merge those by hand.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     labels: ["dependencies", "python"]
 
   # ── Node (npm) — Next.js web app ──────────────────────────────────────────
@@ -32,10 +40,13 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
     groups:
       npm-minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     labels: ["dependencies", "javascript"]
 
   # ── GitHub Actions — keep the workflow action versions current ────────────
@@ -44,7 +55,10 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     labels: ["dependencies", "ci"]
 
   # ── Docker base images (Dockerfile, Dockerfile.api, Dockerfile.web) ───────
@@ -53,5 +67,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     labels: ["dependencies", "docker"]
