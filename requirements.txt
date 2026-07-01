@@ -97,7 +97,7 @@ httpx>=0.27,<1
 # request count, latency histograms (p50/p95/p99), status code labels,
 # and per-handler in-progress gauges. Zero-config; we add custom counters
 # for prediction count + model loads in app/api/metrics.py.
-prometheus-fastapi-instrumentator>=7.0,<8
+prometheus-fastapi-instrumentator>=8.0.2,<9
 
 # ── Auth (Phase 5) ───────────────────────────────────────────────────────────
 # bcrypt directly (not passlib) — passlib 1.7 is incompatible with
