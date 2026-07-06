@@ -15,9 +15,127 @@ export function RecommendResults({ result }: Props) {
   return (
     <div className="grid gap-4">
       <Heatmap result={result} />
+      <WhyThisTime result={result} />
       <TopSlots result={result} />
     </div>
   );
+}
+
+// ── "Why this time" — day-effect + hour-effect decomposition ──────────────
+// The page is about TIMING, so the explanation must be about timing. Content
+// features (text, platform, program) are identical across all 168 slots, so
+// they can't explain why one slot beats another — only the day and the hour
+// vary. We decompose the #1 slot's lift over a "typical" slot into:
+//   • Day effect  = avg ER of that weekday (over its 24 hours) − week average
+//   • Hour effect = avg ER of that hour   (over the 7 days)   − week average
+// Both are computed straight from `all_slots` (no extra model call), and each
+// measures slot-vs-slot — exactly the question the recommender answers.
+function WhyThisTime({ result }: Props) {
+  const best = result.top_slots[0];
+  if (!best) return null;
+
+  const ers = result.all_slots.map((s) => s.predicted_engagement_rate);
+  const weekAvg = ers.reduce((a, b) => a + b, 0) / (ers.length || 1);
+
+  const dayMean = mean(
+    result.all_slots
+      .filter((s) => s.day_of_week === best.day_of_week)
+      .map((s) => s.predicted_engagement_rate),
+  );
+  const hourMean = mean(
+    result.all_slots
+      .filter((s) => s.published_hour === best.published_hour)
+      .map((s) => s.predicted_engagement_rate),
+  );
+
+  const dayEffect = (dayMean - weekAvg) * 100; // pp
+  const hourEffect = (hourMean - weekAvg) * 100; // pp
+  const scale = Math.max(Math.abs(dayEffect), Math.abs(hourEffect), 0.01);
+
+  const rows = [
+    {
+      key: "day",
+      label: best.day_of_week,
+      caption: "vs a typical day",
+      effect: dayEffect,
+    },
+    {
+      key: "hour",
+      label: `${String(best.published_hour).padStart(2, "0")}:00`,
+      caption: "vs a typical hour",
+      effect: hourEffect,
+    },
+  ];
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base font-normal text-muted-foreground">
+          Why this time
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="mb-4 text-sm text-muted-foreground border-l-2 border-ey-yellow pl-3">
+          Your best slot is{" "}
+          <strong className="text-ey-black">
+            {best.day_of_week}, {String(best.published_hour).padStart(2, "0")}:00
+          </strong>
+          . Here&apos;s how much its <strong>day</strong> and its{" "}
+          <strong>hour</strong> each add over an average slot for this draft —
+          the two things the recommender actually varied.
+        </div>
+
+        <div className="space-y-3">
+          {rows.map((r) => {
+            const width = (Math.abs(r.effect) / scale) * 50;
+            const positive = r.effect >= 0;
+            return (
+              <div
+                key={r.key}
+                className="grid grid-cols-[9rem_1fr_5rem] gap-3 items-center"
+              >
+                <div>
+                  <div className="text-sm font-medium text-ey-black">{r.label}</div>
+                  <div className="text-xs text-muted-foreground">{r.caption}</div>
+                </div>
+                <div className="relative h-6 bg-ey-grey-100 rounded overflow-hidden">
+                  <div className="absolute inset-y-0 left-1/2 w-px bg-ey-grey-300" />
+                  <div
+                    className={cn(
+                      "absolute inset-y-0 transition-all",
+                      positive
+                        ? "left-1/2 rounded-r bg-ey-yellow"
+                        : "right-1/2 rounded-l bg-ey-grey-700",
+                    )}
+                    style={{ width: `${width}%` }}
+                  />
+                </div>
+                <div
+                  className={cn(
+                    "text-sm font-mono text-right tabular-nums",
+                    positive ? "text-ey-black font-semibold" : "text-ey-grey-700",
+                  )}
+                >
+                  {pp(r.effect)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <p className="mt-4 text-xs text-muted-foreground leading-relaxed">
+          Measured against this draft&apos;s average across all 168 weekly
+          slots. The post&apos;s content (text, platform, program) shapes the
+          overall level equally at every slot — see the Score page for that
+          breakdown — so only the day and hour explain why this window wins.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+function mean(xs: number[]): number {
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
 }
 
 // ── 7×24 heatmap ─────────────────────────────────────────────────────────
