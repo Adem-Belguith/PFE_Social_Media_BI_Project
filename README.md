@@ -1,165 +1,107 @@
-# Newsroom — Social Intelligence ETL Pipeline (PostgreSQL edition)
+# Engagement Intelligence
 
-```
-PFE_Social_Media_BI_Project/
-├── config/
-│   ├── __init__.py
-│   └── settings.py              ← all constants + PostgreSQL credentials
-├── etl/
-│   ├── __init__.py
-│   ├── db.py                    ← psycopg2 connection helper
-│   ├── data_quality.py          ← 10-pass cleaning engine
-│   ├── extract_load.py          ← extract → clean → load staging tables
-│   ├── transform.py             ← staging → warehouse dimensions + facts
-│   └── ml_predictions.py        ← train ML models → write predictions to DB
-├── dags/
-│   └── newsroom_etl_dag.py    ← Apache Airflow DAG (optional)
-├── tests/
-│   ├── __init__.py
-│   └── test_data_quality.py     ← unit + integration tests
-├── scripts/
-│   └── reset_database.py        ← drop & recreate the newsroom database
-├── docs/
-│   ├── AIRFLOW_SETUP.md         ← Airflow orchestration guide
-│   ├── ML_POWERBI_INTEGRATION.md ← ML tables → Power BI guide
-│   └── PROJECT_REVIEW.md        ← architecture review & improvement notes
-├── data/                        ← drop raw JSON/CSV files here
-├── reports/                     ← quality_report_YYYYMMDD_HHMMSS.json
-├── logs/                        ← Airflow logs (if using Airflow)
-├── plugins/                     ← Airflow plugins (if using Airflow)
-├── run_pipeline.py              ← standalone entry point (no Airflow needed)
-├── requirements.txt
-├── docker-compose.yml           ← Airflow + PostgreSQL + pgAdmin stack
-├── Dockerfile
-├── deploy.ps1                   ← Windows: bring up the Airflow stack
-└── README.md
-```
+**A social media analytics and AI platform for a newsroom: it gathers every post from every channel, learns what makes content perform, and helps the team decide what to publish and when.**
+
+My end-of-studies engineering project (PFE), built during my internship as a Data & AI Consultant at EY. It was built for a media company's social media team. The client's name and data are confidential and are not part of this repository: it ships with an invented demo dataset in the same format, so everything runs end to end.
 
 ---
 
-## Quick start
+## What it does, in plain words
+
+| The team asks | The platform answers with |
+| --- | --- |
+| *How did we do last week?* | A warehouse of every post across Facebook, Instagram, LinkedIn and YouTube, refreshed automatically and read through Power BI dashboards. |
+| *Will this post do well?* | A score for a draft before it is published, with a confidence range and the reasons behind it. |
+| *When should we post it?* | The best time slot for that content on each platform, from what has worked in the past. |
+| *What should we write about today?* | Drafts in French built from the day's Tunisian news, sent to the team for approval. |
+| *Why did this post flop?* | Unusual results are flagged as viral, under-performing or a data problem, with a short note on what to do next. |
+| *Can I just ask a question?* | A chat assistant that answers from the warehouse by running read-only SQL, not by guessing. |
+
+---
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  A[Social exports<br/>4 platforms<br/>+ news RSS] --> B[Ingest<br/>validate]
+  B --> C[Quality<br/>10-pass cleaning]
+  C --> D[(Warehouse<br/>star schema<br/>PostgreSQL)]
+  D --> E[Models<br/>train, compare,<br/>register]
+  E --> F[Serve<br/>FastAPI]
+  D --> G[Power BI<br/>dashboards]
+  F --> H[Web app<br/>Next.js]
+  F --> I[Automations<br/>n8n + Gemini]
+  O[Airflow orchestration · MLflow registry · Prometheus + Grafana monitoring · CI on GitHub Actions] -.- D
+```
+
+1. **Ingest.** Platform exports are validated against a schema at the door; anything malformed is logged, not silently dropped.
+2. **Quality.** A ten-pass cleaning engine fixes types, duplicates, outliers and inconsistent metrics, and writes an audit trail of every change.
+3. **Warehouse.** A star schema (posts and hashtags as facts; platform, programme, date, city and hashtag as dimensions), loaded incrementally.
+4. **Models.** Several algorithms compete for each task in a weekly bake-off; the winner is registered in MLflow and picked up by the API without a code change.
+5. **Serve.** A FastAPI service for scoring, recommendations, news and the assistant, used by a Next.js web app and by n8n automations.
+
+---
+
+## Why it was built this way
+
+- **Honest validation.** Models train on older posts and are tested on the most recent ones, never on shuffled folds that let a model see the future.
+- **Uncertainty, not false precision.** Engagement predictions come with a conformal interval (MAPIE).
+- **Explanations.** Every prediction keeps its top SHAP drivers, so the app can say *why* a post is expected to perform.
+- **Calibration.** Performance-tier probabilities are isotonic-calibrated, so "80% likely" actually means 80%.
+- **Local seasonality.** Prophet forecasts per platform and programme use a Tunisian holiday calendar, Ramadan included.
+- **Actionable anomalies.** Anomalies come from model residuals and are labelled, so each flag says what to do next.
+- **Grounded AI.** The Gemini assistant answers data questions by querying the warehouse with read-only SQL.
+- **Operations.** Everything is containerised, monitored, checked for drift daily, and tested in CI.
+
+---
+
+## What's inside
+
+| Folder | What it holds |
+| --- | --- |
+| [`etl/`](etl) | Extract, validate, clean and load; the warehouse transform; the quality gate |
+| [`etl/ml/`](etl/ml) | Features, time-based splits, models, bake-off, SHAP, drift, backtest, MLflow helpers |
+| [`app/api/`](app/api) | FastAPI service: scoring, best-time recommendations, news, drafts, assistant, accounts |
+| [`app/web/`](app/web) | Next.js web app: Score, Best time, Studio, News, Assistant, Dashboard, Admin |
+| [`dags/`](dags) | Airflow DAGs: the daily pipeline and the weekly model bake-off |
+| [`n8n/`](n8n) | Automations: morning editorial radar, content approval, run report, under-performer post-mortem |
+| [`observability/`](observability) | Prometheus and Grafana configuration |
+| [`docs/`](docs) | Airflow setup, Power BI model and DAX measures, ML to Power BI integration |
+| [`scripts/`](scripts) | Database setup and the demo data generator |
+| [`tests/`](tests) | Unit tests, plus database tests run in CI against a real PostgreSQL |
+
+**Models:** LightGBM engagement predictor with conformal intervals · impressions forecaster · calibrated random-forest performance tiers · residual-based anomaly detector · Prophet 30-day trends · hashtag co-occurrence graph (PageRank, communities) · multilingual NLP features.
+
+**Stack:** Python, PostgreSQL, Apache Airflow, scikit-learn, LightGBM, XGBoost, Prophet, SHAP, MAPIE, MLflow, FastAPI, Next.js, Tailwind, n8n, Google Gemini, Docker, Prometheus, Grafana, Power BI, GitHub Actions.
+
+---
+
+## Run it
+
+You need Docker Desktop.
 
 ```bash
-# 1. Install
-pip install -r requirements.txt
-
-# 2. Create the database in PostgreSQL
-psql -U postgres -c "CREATE DATABASE newsroom;"
-
-# 3. Set credentials (Linux / macOS)
-export PG_HOST=localhost
-export PG_PORT=5432
-export PG_DB=newsroom
-export PG_USER=postgres
-export PG_PASSWORD=password
-
-# 3b. Set credentials (Windows PowerShell)
-# $env:PG_HOST="localhost"; $env:PG_PORT="5432"; $env:PG_DB="newsroom"
-# $env:PG_USER="postgres"; $env:PG_PASSWORD="password"
-
-# 4. Initialise database schemas (one-time, idempotent)
-python scripts/init_db.py
-
-# 5. Run the full pipeline
-python run_pipeline.py
-python run_pipeline.py --with-ml     # also runs the ML stage
-
-# 6. Run tests (no DB needed)
-pytest tests/ -v
+cp .env.example .env                  # then fill in the values you need
+docker compose up -d --build newsroom-db mlflow api web
+docker compose run --rm airflow-scheduler python scripts/init_db.py
+docker compose run --rm airflow-scheduler python run_pipeline.py --with-ml
 ```
+
+On Windows, `./start.ps1 -Build` does the same and prints the URLs (`-Full` adds Airflow, monitoring and n8n).
+
+| Service | URL |
+| --- | --- |
+| Web app | http://localhost:3000 |
+| API docs | http://localhost:8001/docs |
+| MLflow | http://localhost:5000 |
+| Airflow | http://localhost:8080 |
+| Grafana | http://localhost:3001 |
+| n8n | http://localhost:5678 |
+
+**Data.** `data/` holds an invented demo dataset: four platforms, six fictional programmes, 2,000 posts. Regenerate or resize it with `python scripts/make_demo_data.py --posts-per-platform 1000`. Results on demo data are illustrative only.
+
+**Tests.** `pytest -m "not db"` runs without a database; `pytest -m db` needs the warehouse loaded.
 
 ---
 
-## Credentials
-
-Credentials come from environment variables — the pipeline reads them at runtime via [config/settings.py](config/settings.py) `pg_kwargs()`:
-
-```python
-PG_HOST     = os.getenv("PG_HOST",     "localhost")
-PG_PORT     = int(os.getenv("PG_PORT", "5432"))
-PG_DB       = os.getenv("PG_DB",       "newsroom")
-PG_USER     = os.getenv("PG_USER",     "postgres")
-PG_PASSWORD = os.getenv("PG_PASSWORD", "password")
-```
-
-For Docker, copy `.env.example` to `.env` and edit it. Never commit the real `.env`.
-
----
-
-## Connect Power BI to PostgreSQL
-
-1. Open Power BI Desktop → **Get Data → PostgreSQL database**
-2. Server: `localhost` (or your server IP), Port: `5432`
-3. Database: `newsroom`
-4. Data Connectivity mode: **Import**
-5. Enter credentials: user `postgres`, password `password`
-6. In Navigator, expand `warehouse` schema and load:
-   - **Facts**: `fact_post_metrics`, `fact_hashtag_performance`
-   - **Dimensions**: `dim_platform`, `dim_program`, `dim_date`, `dim_city`, `dim_hashtag`
-   - **ML Predictions** (optional): `ml_engagement_predictions`, `ml_impression_forecast`, 
-     `ml_performance_labels`, `ml_anomaly_flags`, `ml_trend_forecast`, `ml_hashtag_performance`
-
-### Relationships to create in Model view
-
-**Fact Post Metrics:**
-```
-fact_post_metrics[platform_id] → dim_platform[platform_id]   (many-to-one)
-fact_post_metrics[program_id]  → dim_program[program_id]      (many-to-one)
-fact_post_metrics[date_id]     → dim_date[date_id]            (many-to-one)
-fact_post_metrics[city_id]     → dim_city[city_id]            (many-to-one)
-```
-
-**Fact Hashtag Performance:**
-```
-fact_hashtag_performance[hashtag_id]  → dim_hashtag[hashtag_id]    (many-to-one)
-fact_hashtag_performance[platform_id] → dim_platform[platform_id]  (many-to-one)
-fact_hashtag_performance[program_id]  → dim_program[program_id]    (many-to-one)
-fact_hashtag_performance[date_id]     → dim_date[date_id]          (many-to-one)
-```
-
-### DAX measures
-
-```dax
--- Basic metrics
-Total Impressions = SUM(fact_post_metrics[impressions])
-Total Reach = SUM(fact_post_metrics[reach])
-Total Engagement = SUM(fact_post_metrics[engagement_total])
-
--- Engagement rate (engagement / reach)
-Avg Engagement Rate % = DIVIDE(SUM(fact_post_metrics[engagement_total]), SUM(fact_post_metrics[reach])) * 100
-
--- Click-through rate (clicks / impressions)
-Avg CTR % = DIVIDE(SUM(fact_post_metrics[clicks]), SUM(fact_post_metrics[impressions])) * 100
-
--- Video metrics
-Total Watch Hours = DIVIDE(SUM(fact_post_metrics[watch_time_seconds]), 3600)
-Avg View Duration = AVERAGE(fact_post_metrics[avg_view_duration_seconds])
-
--- Breakdown by engagement type
-Total Likes = SUM(fact_post_metrics[likes])
-Total Comments = SUM(fact_post_metrics[comments])
-Total Shares = SUM(fact_post_metrics[shares])
-Total Saves = SUM(fact_post_metrics[saves])
-```
-
----
-
-## Run options
-
-```bash
-# Standalone runner — extract & load → transform (warehouse)
-python run_pipeline.py
-
-# Same, plus ML stage (requires ≥50 fact rows)
-python run_pipeline.py --with-ml
-
-# Run an individual stage as a module
-python -m etl.extract_load                  # extract & load only
-python -m etl.extract_load --data-dir ./data
-python -m etl.transform                     # transform only (staging must exist)
-python -m etl.ml_predictions                # train + score + write to DB
-python -m etl.ml_predictions --dry-run      # train + score only, no DB writes
-
-# One-off: wipe and recreate the warehouse DB (prompts for confirmation)
-python scripts/reset_database.py
-```
+Adem Belguith · [Portfolio](https://adem-belguith.github.io) · [LinkedIn](https://www.linkedin.com/in/adem-belguith)

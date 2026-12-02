@@ -1,6 +1,6 @@
 # Power BI — DAX Measures & Setup
 
-Working notes for [DashboardPFE.pbix](../DashboardPFE.pbix) — refresh for Phase 3a/3b ML outputs.
+Working notes for the Power BI report (the `.pbix` file itself is not in this repository because it embeds client data) — refresh for Phase 3a/3b ML outputs.
 
 Table naming convention (Power BI import-mode default): `'warehouse <table_name>'`.
 If your model uses a different prefix, Find & Replace once at the top of each section.
