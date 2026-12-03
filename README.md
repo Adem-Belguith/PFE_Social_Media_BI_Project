@@ -19,6 +19,50 @@ My end-of-studies engineering project (PFE), built during my internship as a Dat
 
 ---
 
+## Screenshots
+
+All taken from this repository running locally on the demo dataset. The AI features (Studio and Assistant) call Google Gemini.
+
+**Sign in.** Accounts are requested, then approved by an administrator.
+
+![Sign-in page](docs/screenshots/login.png)
+
+**Score a draft before publishing.** A predicted engagement rate with an 80% range, how similar past posts did, and what pushes the prediction up or down.
+
+![Scoring a draft post](docs/screenshots/score.png)
+
+**Find the best time to post.** Every hour of the week is scored for the same draft, and the top five slots are ranked against the time the team had planned.
+
+![Best time to post](docs/screenshots/best-time.png)
+
+**Start from today's news.** Tunisian business and general news, one click away from the content studio.
+
+![News feed](docs/screenshots/news.png)
+
+**Turn an article into drafts.** The studio writes a post for each platform and language, suggests the programme it fits, and gives each draft its best slot. One click sends a draft to the scorer.
+
+![Content studio](docs/screenshots/studio.png)
+
+**Ask the data.** The assistant answers by running read-only SQL on the warehouse, draws a chart when it helps, and suggests follow-up questions.
+
+![Editorial assistant](docs/screenshots/assistant.png)
+
+**Control who gets in.** Administrators approve access requests and manage accounts.
+
+![Administration](docs/screenshots/admin.png)
+
+**Every model is tracked.** Each pipeline run logs its models to MLflow, and the winners are registered for production.
+
+![MLflow training runs](docs/screenshots/mlflow-runs.png)
+
+**Automations do the routine work.** The morning radar picks the lead story, drafts and scores a post, finds the best slot and sends it for approval.
+
+![n8n morning radar workflow](docs/screenshots/n8n-radar.png)
+
+The Dashboard page embeds the Power BI report, which was built on the client's data, so it is not shown here. Its model and DAX measures are documented in [`docs/`](docs).
+
+---
+
 ## How it fits together
 
 ```mermaid

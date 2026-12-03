@@ -49,7 +49,7 @@ export default function ForgotPasswordPage() {
         <Link href="/" className="flex flex-col items-center gap-3 mb-6">
           <Image
             src="/logo-black.png"
-            alt="Engagement Intelligence"
+            alt="EY"
             width={80}
             height={80}
             className="object-contain"
@@ -94,7 +94,7 @@ export default function ForgotPasswordPage() {
       <Link href="/" className="flex flex-col items-center gap-3 mb-6">
         <Image
           src="/logo-black.png"
-          alt="Engagement Intelligence"
+          alt="EY"
           width={80}
           height={80}
           className="object-contain"

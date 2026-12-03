@@ -49,6 +49,38 @@ import shap
 
 log = logging.getLogger(__name__)
 
+# One-hot prefixes produced by the FeaturePipeline: each is one business
+# attribute (the post's platform, programme...) spread over one column per value.
+ONE_HOT_PREFIXES = ("platform_", "program_", "category_", "season_", "content_language_")
+# Cyclical encodings split one attribute over a sin and a cos column.
+PAIRED_COLUMNS = {"hour_cos": "hour_sin", "month_cos": "month_sin"}
+
+
+def group_contributions(row: np.ndarray, shap_row: np.ndarray, feature_names: list[str]) -> dict[str, float]:
+    """Merge one row's per-column SHAP values into one value per business attribute.
+
+    Without this, a LinkedIn post could list "platform_Instagram" as a driver:
+    the model's credit for the post *not* being on Instagram, which reads as if
+    it were. SHAP values are additive, so summing a group's columns is exact.
+    A merged one-hot group is named after the column that is set for this post
+    (e.g. "platform_LinkedIn"), or the bare attribute if none is set; a sin/cos
+    pair is named after its sin column.
+    """
+    active: dict[str, str] = {}
+    for name, x in zip(feature_names, row, strict=True):
+        for prefix in ONE_HOT_PREFIXES:
+            if name.startswith(prefix) and float(x) == 1.0:
+                active[prefix] = name
+    grouped: dict[str, float] = {}
+    for name, val in zip(feature_names, shap_row, strict=True):
+        key = PAIRED_COLUMNS.get(name, name)
+        for prefix in ONE_HOT_PREFIXES:
+            if name.startswith(prefix):
+                key = active.get(prefix, prefix.rstrip("_"))
+                break
+        grouped[key] = grouped.get(key, 0.0) + float(val)
+    return grouped
+
 
 def compute_shap_top_features(
     base_model: Any,
@@ -69,19 +101,22 @@ def compute_shap_top_features(
     base_value = float(np.asarray(explainer.expected_value).item())
 
     n_samples = X.shape[0]
+    col = {name: j for j, name in enumerate(feature_names)}
     out: list[str] = []
     for i in range(n_samples):
-        row_shap = shap_values[i]
-        top_idx = np.argsort(-np.abs(row_shap))[:top_k]
+        grouped = group_contributions(X[i], shap_values[i], feature_names)
+        top = sorted(grouped.items(), key=lambda kv: abs(kv[1]), reverse=True)[:top_k]
         payload = {
             "base_value": base_value,
             "top_features": [
                 {
-                    "name": feature_names[j],
-                    "value": float(X[i, j]),
-                    "shap": float(row_shap[j]),
+                    "name": name,
+                    # the named column's own value (1.0 for the post's one-hot value);
+                    # None for an attribute whose value was not seen in training
+                    "value": float(X[i, col[name]]) if name in col else None,
+                    "shap": shap_sum,
                 }
-                for j in top_idx
+                for name, shap_sum in top
             ],
         }
         out.append(json.dumps(payload, separators=(",", ":")))
