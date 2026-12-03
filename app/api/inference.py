@@ -25,6 +25,7 @@ import shap
 from mlflow import MlflowClient
 
 from etl.db import get_conn
+from etl.ml.explain import group_contributions
 from etl.ml.features import FeaturePipeline
 
 from . import similarity
@@ -233,7 +234,7 @@ def score(request: ScoreRequest) -> ScoreResponse:
     point = max(0.0, min(1.0, point))
 
     # SHAP attribution — top 5 features by absolute contribution.
-    shap_top = _shap_top_k(X_arr, X.columns.tolist(), k=5)
+    shap_top = _shap_top_k(X_arr, list(_BUNDLE.feature_pipeline.all_features), k=5)
 
     # Cohort reference — matched on platform + program + day_of_week +
     # hour ± 1. Anchors the prediction to real historical posts so the
@@ -483,14 +484,16 @@ def _score_text_nlp(text: str) -> tuple[dict, str | None]:
 
 
 def _shap_top_k(X_arr: np.ndarray, feature_names: list[str], k: int = 5) -> list[ShapFeature]:
-    """Compute SHAP attribution for one row, return top-K by |contribution|."""
+    """Compute SHAP attribution for one row, return the top-K business
+    attributes by |contribution| (one-hot and sin/cos columns merged)."""
     assert _BUNDLE is not None
     raw = _BUNDLE.shap_explainer.shap_values(X_arr)
     # SHAP returns shape (n_samples, n_features) for regression.
     values = np.asarray(raw)[0] if np.asarray(raw).ndim == 2 else np.asarray(raw)
+    row = np.asarray(X_arr)[0] if np.asarray(X_arr).ndim == 2 else np.asarray(X_arr)
 
     paired = sorted(
-        zip(feature_names, values, strict=True),
+        group_contributions(row, values, feature_names).items(),
         key=lambda x: abs(float(x[1])),
         reverse=True,
     )[:k]

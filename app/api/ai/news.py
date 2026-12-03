@@ -14,6 +14,7 @@ whole call.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import re
@@ -89,6 +90,17 @@ async def _fetch_feed(source_name: str, url: str) -> list[dict]:
     return out
 
 
+def _clean_text(text: str) -> str:
+    """Decode HTML entities. Some feeds escape them twice ("&amp;#8217;"),
+    which would otherwise show up as "s&#8217;invite" in the UI."""
+    for _ in range(2):
+        decoded = html.unescape(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text.strip()
+
+
 def _entry_to_dict(entry: Any, source_name: str) -> dict:
     """Map a feedparser entry to our flat dict format."""
     published = ""
@@ -107,10 +119,10 @@ def _entry_to_dict(entry: Any, source_name: str) -> dict:
     if not summary:
         summary = entry.get("description", "")
 
-    summary = re.sub(r"<[^>]+>", "", summary).strip()[:800]
+    summary = _clean_text(re.sub(r"<[^>]+>", "", summary))[:800]
 
     return {
-        "title":     (entry.get("title") or "No title").strip(),
+        "title":     _clean_text(entry.get("title") or "No title"),
         "summary":   summary,
         "link":      entry.get("link", ""),
         "source":    source_name,

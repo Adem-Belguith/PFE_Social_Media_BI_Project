@@ -50,13 +50,24 @@ const FEATURE_LABELS: Record<string, string> = {
   emb_pca_4: "Content style ・ 5",
 };
 
+// One-hot attributes. The API merges each attribute's columns into one
+// driver named after the post's own value, e.g. "platform_LinkedIn", or the
+// bare attribute ("platform") when the value was not seen in training.
+const ONE_HOT_LABELS: Record<string, string> = {
+  platform: "Platform",
+  program: "Programme",
+  category: "Category",
+  season: "Season",
+  content_language: "Language",
+};
+
 export function friendlyFeature(raw: string): string {
-  // One-hot columns: "platform_Facebook" → "Platform: Facebook"
-  for (const prefix of ["platform_", "program_", "category_", "season_", "content_language_"]) {
-    if (raw.startsWith(prefix)) {
-      const dim = prefix.replace("_", "").charAt(0).toUpperCase() + prefix.replace("_", "").slice(1);
-      const value = raw.slice(prefix.length).replace(/_/g, " ");
-      return `${dim}: ${value}`;
+  if (raw in ONE_HOT_LABELS) return ONE_HOT_LABELS[raw];
+  // "platform_Facebook" → "Platform: Facebook"
+  for (const [attr, label] of Object.entries(ONE_HOT_LABELS)) {
+    if (raw.startsWith(`${attr}_`)) {
+      const value = raw.slice(attr.length + 1).replace(/_/g, " ");
+      return `${label}: ${value}`;
     }
   }
   return FEATURE_LABELS[raw] || raw;

@@ -111,7 +111,7 @@ function TopNav() {
         >
           <Image
             src="/logo.png"
-            alt="Engagement Intelligence"
+            alt="EY"
             width={48}
             height={48}
             className="object-contain"
