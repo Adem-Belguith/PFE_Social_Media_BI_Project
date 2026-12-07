@@ -8,7 +8,7 @@
 # ── Testing ───────────────────────────────────────────────────────────────────
 # pytest itself is pinned in requirements.txt (used by the runtime test job too).
 # Coverage plugin — surfaces what fraction of etl/ + app/ the suite exercises.
-pytest-cov>=6,<8
+pytest-cov>=7.1.0,<8
 
 # ── Lint / format ─────────────────────────────────────────────────────────────
 # Pinned to match the version the CI `lint` job has always used.
